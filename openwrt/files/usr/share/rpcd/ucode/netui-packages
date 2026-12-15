@@ -47,6 +47,7 @@ const ADDONS = {
 	upnp: { packages: ['luci-app-upnp'], after: '/etc/init.d/rpcd reload' },
 	ddns: { packages: ['luci-app-ddns'], after: '/etc/init.d/rpcd reload' },
 	wireguard: { packages: ['luci-proto-wireguard', 'wireguard-tools', 'kmod-wireguard'], after: '/etc/init.d/rpcd reload' },
+	amneziawg: { packages: ['luci-proto-amneziawg', 'amneziawg-tools', 'kmod-amneziawg'], after: '/etc/init.d/rpcd reload' },
 	schedule: { packages: ['wifischedule'] },
 	steering: { packages: ['usteer'] },
 	speedtest: { packages: ['librespeed-cli'], small: ['speedtestcpp'], check: ['librespeed-cli', 'speedtestcpp'] },
