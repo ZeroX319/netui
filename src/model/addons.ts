@@ -32,6 +32,12 @@ export const ADDONS: Record<AddonKey, AddonInfo> = {
     mb: 0.5,
     note: 'Restart the router afterwards so it can use the new VPN type.',
   },
+  amneziawg: {
+    label: 'AmneziaWG VPN',
+    description: 'WireGuard with obfuscation, for connections that block plain WireGuard. The router as a VPN client.',
+    mb: 0.6,
+    note: 'Needs the Amnezia package feed on the router. Restart the router afterwards so it can use the new VPN type.',
+  },
   schedule: { label: 'WiFi Schedules', description: 'Turns WiFi off and on at set times.', mb: 0.1 },
   steering: { label: 'Client Steering', description: 'Moves devices to the best band and the nearest access point.', mb: 0.1 },
   speedtest: {
