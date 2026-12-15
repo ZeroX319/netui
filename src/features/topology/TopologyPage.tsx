@@ -10,6 +10,7 @@ import {
   useManagedDevices,
   useSystemBoard,
   useSystemInfo,
+  useAwgInstances,
   useWgInstances,
 } from '../../api/queries';
 import { uplinkLabel, uplinkOf } from '../../model/mesh';
@@ -392,14 +393,17 @@ export function TopologyPage() {
   useEffect(() => {
     if (hasVpnClient && !vpnModel) void import('../../model/vpnClient').then(setVpnModel);
   }, [hasVpnClient, vpnModel]);
+  // AmneziaWG's live state too, where there is a VPN service (it speaks either protocol).
+  const awg = useAwgInstances(10_000, hasVpnClient);
+  const live = useMemo(() => ({ ...awg.data, ...wg.data }), [wg.data, awg.data]);
   const vpn = useMemo(() => {
     if (!network.data || !vpnModel) return undefined;
-    const c = vpnModel.normalizeVpnClient(network.data, firewall.data, ifaces.data, wg.data, Math.floor(Date.now() / 1000), dhcp.data);
+    const c = vpnModel.normalizeVpnClient(network.data, firewall.data, ifaces.data, live, Math.floor(Date.now() / 1000), dhcp.data);
     return topoVpn(c, (ip) => {
       const cl = clients.find((x) => x.ip === ip);
       return cl ? displayName(cl) : ip;
     });
-  }, [vpnModel, network.data, firewall.data, ifaces.data, wg.data, dhcp.data, clients]);
+  }, [vpnModel, network.data, firewall.data, ifaces.data, live, dhcp.data, clients]);
 
   const apList = useMemo(() => (aps.data ?? []).map((d) => ({ d, clients: clientsOfAp(clients, d.mac) })), [aps.data, clients]);
 

@@ -883,6 +883,7 @@ export type AddonKey =
   | 'upnp'
   | 'ddns'
   | 'wireguard'
+  | 'amneziawg'
   | 'schedule'
   | 'steering'
   | 'speedtest'
