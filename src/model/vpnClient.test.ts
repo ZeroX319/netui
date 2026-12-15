@@ -99,6 +99,83 @@ describe('parseWgConf', () => {
   });
 });
 
+describe('AmneziaWG', () => {
+  // An Amnezia app file: the same layout plus obfuscation options in [Interface].
+  const AWG_CONF = CONF.replace(
+    'DNS = 10.66.0.1',
+    `DNS = 10.66.0.1
+Jc = 4
+Jmin = 40
+Jmax = 70
+S1 = 68
+S2 = 149
+H1 = 471800590-471800690
+H2 = 1246894907-1246895000
+H3 = 923637689-923637690
+H4 = 1769581055-1869581055
+I1 = <b 0xf6ab3267fa><t><r 10>`,
+  );
+  const awgConf = () => parseWgConf(AWG_CONF) as WgConf;
+
+  it('keeps the obfuscation options as UCI writes them', () => {
+    expect(awgConf().awg).toEqual({
+      awg_jc: '4',
+      awg_jmin: '40',
+      awg_jmax: '70',
+      awg_s1: '68',
+      awg_s2: '149',
+      awg_h1: '471800590-471800690',
+      awg_h2: '1246894907-1246895000',
+      awg_h3: '923637689-923637690',
+      awg_h4: '1769581055-1869581055',
+      awg_i1: '<b 0xf6ab3267fa><t><r 10>',
+    });
+    // A plain WireGuard file has none.
+    expect(conf().awg).toBeUndefined();
+  });
+
+  it('creates an amneziawg interface and peer, and reads them back', () => {
+    const c = wrx();
+    const out = staged(c, createClientOps(awgConf(), ALL, c));
+    expect(out.network.vpnclient).toMatchObject({
+      proto: 'amneziawg',
+      private_key: PRIV,
+      awg_jc: '4',
+      awg_h1: '471800590-471800690',
+      awg_i1: '<b 0xf6ab3267fa><t><r 10>',
+    });
+    expect(out.network.netui_vpnclient_peer!['.type']).toBe('amneziawg_vpnclient');
+    // The rest of the setup is the same as for WireGuard.
+    expect(out.firewall.netui_vpnclient_zone).toMatchObject({ name: 'vpnclient', masq: '1' });
+    expect(out.network.netui_vpnclient_route).toMatchObject({ interface: 'vpnclient', table: '1051' });
+
+    const v = normalizeVpnClient(out.network, out.firewall, undefined, undefined, 0, out.dhcp)!;
+    expect(v).toMatchObject({ amnezia: true, enabled: true, endpoint: 'vpn.example.net:51820' });
+    // Editing keeps the protocol: the ops never touch the interface's proto.
+    const edited = staged(out, editClientOps(v, { ...ALL, killSwitch: true }, out));
+    expect(edited.network.vpnclient!.proto).toBe('amneziawg');
+    expect(normalizeVpnClient(edited.network, edited.firewall, undefined, undefined, 0, edited.dhcp)!.amnezia).toBe(true);
+  });
+
+  it('reads a setup LuCI imported as AmneziaWG', () => {
+    // LuCI's import writes the same sections under proto amneziawg.
+    const c = wrx();
+    const out = staged(c, createClientOps(conf(), ALL, c));
+    out.network.vpnclient = { ...out.network.vpnclient!, proto: 'amneziawg', awg_jc: '4' };
+    out.network.netui_vpnclient_peer = { ...out.network.netui_vpnclient_peer!, '.type': 'amneziawg_vpnclient' };
+    const v = normalizeVpnClient(out.network, out.firewall, undefined, undefined, 0, out.dhcp);
+    expect(v).toMatchObject({ amnezia: true, enabled: true });
+  });
+
+  it('leaves plain WireGuard files as wireguard', () => {
+    const c = wrx();
+    const out = staged(c, createClientOps(conf(), ALL, c));
+    expect(out.network.vpnclient!.proto).toBe('wireguard');
+    expect(out.network.netui_vpnclient_peer!['.type']).toBe('wireguard_vpnclient');
+    expect(normalizeVpnClient(out.network, out.firewall, undefined, undefined, 0, out.dhcp)!.amnezia).toBe(false);
+  });
+});
+
 describe('parseSkip', () => {
   it('reads addresses, networks and sites', () => {
     expect(parseSkip('203.0.113.7')).toEqual({ kind: 'ip4', value: '203.0.113.7' });

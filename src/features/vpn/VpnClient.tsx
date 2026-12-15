@@ -37,7 +37,7 @@ interface Props {
   firewall: UciConfig;
   dump?: InterfaceDump;
   wg?: WgInstances;
-  /** luci.wireguard is missing: WireGuard is not installed. */
+  /** Neither WireGuard nor AmneziaWG is installed: no protocol for the tunnel. */
   noWireguard: boolean;
   nowS: number;
 }
@@ -57,6 +57,8 @@ export function VpnClientSection({ network, firewall, dump, wg, noWireguard, now
   // image flashed by hand brought back the stock dnsmasq, which ignores them).
   const packages = usePackages();
   const sitesIgnored = !!client && skipsSites(client) && packages.data?.addons.dnsfull?.installed === false;
+  // An AmneziaWG tunnel whose package is gone: netifd has no handler for it any more.
+  const awgGone = !!client?.amnezia && packages.data?.addons.amneziawg?.installed === false;
   const { clients } = useClients();
   const macOf = (ip: string) => clients.find((c) => c.ip === ip)?.mac;
   const label = (ip: string) => {
@@ -81,7 +83,7 @@ export function VpnClientSection({ network, firewall, dump, wg, noWireguard, now
             <p class="min-w-0 flex-1 text-muted">
               Send your network’s internet traffic through a VPN provider, for privacy or to appear in another country.
               Choose all devices or just some, block their internet if the VPN goes down, and let chosen sites and
-              addresses skip the VPN. Your provider gives you a WireGuard configuration file.
+              addresses skip the VPN. Your provider gives you a WireGuard (or AmneziaWG) configuration file.
               {noWireguard && ' WireGuard is not installed yet: install it, then restart the router.'}
             </p>
             {/* Until WireGuard is there, installing it is the only thing to do. */}
@@ -162,6 +164,13 @@ export function VpnClientSection({ network, firewall, dump, wg, noWireguard, now
                 {client.mode === 'sites'
                   ? 'The sites in the list go out directly: the full DNS package is no longer installed. Addresses and networks still use the VPN.'
                   : 'The sites in the list go through the VPN: the full DNS package is no longer installed. Addresses and networks are still skipped.'}
+              </Banner>
+            </div>
+          )}
+          {awgGone && (
+            <div class="pt-4">
+              <Banner tone="warn" role="status" actions={<InstallAddon addon="amneziawg" />}>
+                This tunnel uses AmneziaWG, but its package is no longer installed: it cannot come up until it is back.
               </Banner>
             </div>
           )}
@@ -283,17 +292,20 @@ function ClientDrawer({
   const [skipText, setSkipText] = useState(() => draft.skip.join('\n'));
   const [sitesText, setSitesText] = useState(() => draft.sites.join('\n'));
   // Unknown (an older router, or still loading): the router decides.
-  const fullDns = usePackages().data?.addons.dnsfull?.installed;
+  const packages = usePackages().data;
+  const fullDns = packages?.addons.dnsfull?.installed;
   const needsDns = skipsSites(draft) && fullDns === false;
   const parsed = text.trim() ? parseWgConf(text) : undefined;
   const conf = parsed && !('error' in parsed) ? (parsed as WgConf) : undefined;
   const confError = parsed && 'error' in parsed ? parsed.error : undefined;
+  // An AmneziaWG file needs netifd's amneziawg handler (the amneziawg add-on).
+  const needsAwg = !!conf?.awg && packages?.addons.amneziawg?.installed === false;
   const draftError = validateClient(draft);
   const listError = skipError(draft.skip);
   const sitesError = draft.sites.length ? skipError(draft.sites) : undefined;
   const ctx = { network, firewall, dhcp };
   const ops = conf ? createClientOps(conf, draft, ctx) : client ? editClientOps(client, draft, ctx) : [];
-  const ready = !draftError && !confError && !needsDns && (client ? ops.length > 0 : !!conf);
+  const ready = !draftError && !confError && !needsDns && !needsAwg && (client ? ops.length > 0 : !!conf);
   // A new file decides; otherwise the one on the router. Unknown (no file yet): say nothing.
   const tunnelHasIPv6 = conf ? conf.ipv6 : client ? client.ipv6 : true;
   // Likewise the provider's DNS, which chosen sites are looked up through (unknown: most files have one).
@@ -321,7 +333,7 @@ function ClientDrawer({
   return (
     <Drawer
       title={client ? 'VPN Service' : 'Set Up a VPN Service'}
-      subtitle={client ? client.endpoint : 'With your provider’s WireGuard configuration file'}
+      subtitle={client ? client.endpoint : 'With your provider’s WireGuard or AmneziaWG configuration file'}
       icon={<IconGlobe size={20} />}
       onClose={onClose}
       footer={
@@ -348,8 +360,8 @@ function ClientDrawer({
         <section class="space-y-2">
           <h3 class="font-medium">{client ? 'Replace the configuration file (optional)' : 'Configuration file'}</h3>
           <p class="text-xs text-muted">
-            Download it from your VPN provider’s website (choose WireGuard, and a server location), then load or paste
-            it here. It holds a private key: netui sends it to the router only.
+            Download it from your VPN provider’s website (choose WireGuard or AmneziaWG, and a server location), then
+            load or paste it here. It holds a private key: netui sends it to the router only.
           </p>
           <div class="flex gap-2">
             <Button onClick={() => fileInput.current?.click()}>Load File…</Button>
@@ -377,11 +389,18 @@ function ClientDrawer({
           {conf && (
             <Detail
               rows={[
+                ['Protocol', conf.awg ? 'AmneziaWG (WireGuard with obfuscation)' : 'WireGuard'],
                 ['Server', <span class="font-mono text-xs">{`${conf.endpointHost}:${conf.endpointPort}`}</span>],
                 ['Address', <span class="font-mono text-xs">{conf.addresses.join(', ')}</span>],
                 ['IPv6 through the VPN', conf.ipv6 ? 'Yes' : 'No'],
               ]}
             />
+          )}
+          {needsAwg && (
+            <Banner tone="warn" role="status" actions={<InstallAddon addon="amneziawg" />}>
+              This file uses AmneziaWG: install its package first, then restart the router so it can use the new VPN
+              type.
+            </Banner>
           )}
         </section>
         <section class="space-y-2">

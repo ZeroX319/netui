@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { lazy, Suspense } from 'preact/compat';
-import { firstError, useUci, useWgInstances } from '../../api/queries';
+import { firstError, useAwgInstances, useUci, useWgInstances } from '../../api/queries';
 import type { UciConfig } from '../../api/types';
 import { sectionsOfType } from '../../api/uci';
 import { InstallAddon, NotInstalled } from '../../components/InstallAddon';
@@ -280,6 +280,12 @@ export function VpnPage() {
   const noWireguard =
     (wg.error instanceof RpcError && wg.error.code === RPC_OBJECT_NOT_FOUND) ||
     (wg.error instanceof UbusError && wg.error.status === UbusStatus.NOT_FOUND);
+  // AmneziaWG's live state (null: not installed), merged with WireGuard's for
+  // the VPN service, which speaks either protocol.
+  const awg = useAwgInstances();
+  const live = useMemo(() => ({ ...awg.data, ...wg.data }), [wg.data, awg.data]);
+  // The VPN service can be set up with either protocol installed.
+  const noVpnProto = noWireguard && awg.data == null;
   // DDNS is optional (ddns-scripts may not be installed): only a default for the endpoint.
   const ddns = useUci('ddns');
   const apply = useApply();
@@ -290,10 +296,10 @@ export function VpnPage() {
 
   const nowS = Math.floor(Date.now() / 1000);
   const model = useMemo(
-    () => (network.data ? normalizeVpn(network.data, firewall.data, ifaces.data, wg.data, nowS) : undefined),
+    () => (network.data ? normalizeVpn(network.data, firewall.data, ifaces.data, live, nowS) : undefined),
     // nowS changes every second; recompute on data, which polls every 10 s.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [network.data, firewall.data, ifaces.data, wg.data],
+    [network.data, firewall.data, ifaces.data, live],
   );
   const taken = useMemo(
     () => (network.data ? takenSubnets(attachedSubnets(subnets, ifaces.data), network.data) : []),
@@ -375,8 +381,8 @@ export function VpnPage() {
                 network={net}
                 firewall={fw}
                 dump={ifaces.data}
-                wg={wg.data}
-                noWireguard={noWireguard}
+                wg={live}
+                noWireguard={noVpnProto}
                 nowS={nowS}
               />
             </Suspense>
