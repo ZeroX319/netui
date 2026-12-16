@@ -280,6 +280,33 @@ describe('VPN Service (the router as a client)', () => {
     expect((within(drawer).getByRole('button', { name: 'Set Up' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('asks for the WireGuard package before setting up a plain file when only AmneziaWG is installed', async () => {
+    router.overrides.push((c) => (c.object === 'luci.wireguard' ? new RpcError(RPC_OBJECT_NOT_FOUND, 'Object not found') : undefined));
+    seedPackages(router, '', { wireguard: false, amneziawg: true });
+    renderApp('#/settings/vpn');
+    fireEvent.click(await screen.findByRole('button', { name: 'Set Up' }));
+    const drawer = await screen.findByRole('complementary');
+    fireEvent.input(within(drawer).getByLabelText('Configuration'), { target: { value: CONF } });
+    expect(await within(drawer).findByText(/This file uses WireGuard/)).toBeTruthy();
+    expect(within(drawer).getByRole('button', { name: 'Install' })).toBeTruthy();
+    expect((within(drawer).getByRole('button', { name: 'Set Up' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('warns when an existing WireGuard tunnel’s package is gone', async () => {
+    const r = router;
+    stageOn(r, createClientOps(parseWgConf(CONF) as WgConf, { enabled: true, mode: 'all', devices: [], killSwitch: false, skip: [], sites: [] }, {
+      network: r.configs.network!,
+      firewall: r.configs.firewall!,
+      dhcp: r.configs.dhcp!,
+    }));
+    r.handle('uci', 'apply', {});
+    r.overrides.push((c) => (c.object === 'luci.wireguard' ? new RpcError(RPC_OBJECT_NOT_FOUND, 'Object not found') : undefined));
+    seedPackages(r, '', { wireguard: false, amneziawg: true });
+    renderApp('#/settings/vpn');
+    expect(await screen.findByText(/This tunnel uses WireGuard, but its package is no longer installed/)).toBeTruthy();
+    expect(await screen.findByText('No status')).toBeTruthy();
+  });
+
   it('says what it can do before it is set up', async () => {
     renderApp('#/settings/vpn');
     await screen.findByRole('button', { name: 'Set Up' });

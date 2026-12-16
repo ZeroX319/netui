@@ -60,8 +60,9 @@ export function VpnClientSection({ network, firewall, dump, wg, wgRead, awgRead,
   // image flashed by hand brought back the stock dnsmasq, which ignores them).
   const packages = usePackages();
   const sitesIgnored = !!client && skipsSites(client) && packages.data?.addons.dnsfull?.installed === false;
-  // An AmneziaWG tunnel whose package is gone: netifd has no handler for it any more.
+  // A tunnel whose package is gone: netifd has no handler for it any more.
   const awgGone = !!client?.amnezia && packages.data?.addons.amneziawg?.installed === false;
+  const wgGone = !!client && !client.amnezia && packages.data?.addons.wireguard?.installed === false;
   const { clients } = useClients();
   const macOf = (ip: string) => clients.find((c) => c.ip === ip)?.mac;
   const label = (ip: string) => {
@@ -177,6 +178,13 @@ export function VpnClientSection({ network, firewall, dump, wg, wgRead, awgRead,
             <div class="pt-4">
               <Banner tone="warn" role="status" actions={<InstallAddon addon="amneziawg" />}>
                 This tunnel uses AmneziaWG, but its package is no longer installed: it cannot come up until it is back.
+              </Banner>
+            </div>
+          )}
+          {wgGone && (
+            <div class="pt-4">
+              <Banner tone="warn" role="status" actions={<InstallAddon addon="wireguard" />}>
+                This tunnel uses WireGuard, but its package is no longer installed: it cannot come up until it is back.
               </Banner>
             </div>
           )}
@@ -312,14 +320,15 @@ function ClientDrawer({
   const parsed = text.trim() ? parseWgConf(text) : undefined;
   const conf = parsed && !('error' in parsed) ? (parsed as WgConf) : undefined;
   const confError = parsed && 'error' in parsed ? parsed.error : undefined;
-  // An AmneziaWG file needs netifd's amneziawg handler (the amneziawg add-on).
+  // AmneziaWG and WireGuard files need their protocol's handler (its add-on).
   const needsAwg = !!conf?.awg && packages?.addons.amneziawg?.installed === false;
+  const needsWg = !!conf && !conf.awg && packages?.addons.wireguard?.installed === false;
   const draftError = validateClient(draft);
   const listError = skipError(draft.skip);
   const sitesError = draft.sites.length ? skipError(draft.sites) : undefined;
   const ctx = { network, firewall, dhcp };
   const ops = conf ? createClientOps(conf, draft, ctx) : client ? editClientOps(client, draft, ctx) : [];
-  const ready = !draftError && !confError && !needsDns && !needsAwg && (client ? ops.length > 0 : !!conf);
+  const ready = !draftError && !confError && !needsDns && !needsAwg && !needsWg && (client ? ops.length > 0 : !!conf);
   // A new file decides; otherwise the one on the router. Unknown (no file yet): say nothing.
   const tunnelHasIPv6 = conf ? conf.ipv6 : client ? client.ipv6 : true;
   // Likewise the provider's DNS, which chosen sites are looked up through (unknown: most files have one).
@@ -413,6 +422,12 @@ function ClientDrawer({
           {needsAwg && (
             <Banner tone="warn" role="status" actions={<InstallAddon addon="amneziawg" />}>
               This file uses AmneziaWG: install its package first, then restart the router so it can use the new VPN
+              type.
+            </Banner>
+          )}
+          {needsWg && (
+            <Banner tone="warn" role="status" actions={<InstallAddon addon="wireguard" />}>
+              This file uses WireGuard: install its package first, then restart the router so it can use the new VPN
               type.
             </Banner>
           )}
