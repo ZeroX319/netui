@@ -284,8 +284,9 @@ export function VpnPage() {
   // the VPN service, which speaks either protocol.
   const awg = useAwgInstances();
   const live = useMemo(() => ({ ...awg.data, ...wg.data }), [wg.data, awg.data]);
-  // The VPN service can be set up with either protocol installed.
-  const noVpnProto = noWireguard && awg.data == null;
+  // The VPN service can be set up with either protocol installed. Only a
+  // confirmed missing object (null) means not installed, not loading/errors.
+  const noVpnProto = noWireguard && awg.data === null;
   // A failed read is said out loud: the card would otherwise show "Connecting"
   // for a tunnel whose state nobody read. Missing WireGuard is no error (Install).
   const liveError = (wg.error && !noWireguard ? wg.error : undefined) ?? awg.error;

@@ -12,6 +12,7 @@
 import type { FakeReadHandler } from '../fakeRouter';
 import type { UciSection, WgInstances, WgKeyPair, WgPsk } from '../../src/api/types';
 import { UbusError, UbusStatus } from '../../src/api/ubus';
+import { packageInstalled } from './packages';
 import keyPairRecording from '../fixtures/ubus/dl-wrx36/plain/luci.wireguard.generateKeyPair.json';
 import pskRecording from '../fixtures/ubus/dl-wrx36/plain/luci.wireguard.generatePsk.json';
 import emptyRecording from '../fixtures/ubus/dl-wrx36/plain/luci.wireguard.getWgInstances.json';
@@ -104,12 +105,14 @@ function instances(router: Parameters<FakeReadHandler>[3], proto: 'wireguard' | 
 export const handle: FakeReadHandler = (object, method, _args, router) => {
   // AmneziaWG's object answers the same shape for its interfaces, as
   // getWgInstances (official) or getAwgInstances (the community ports).
-  // The fake has no package database: the object is there once an AmneziaWG
-  // interface is (until then it reads as not installed, as on a stock router).
+  // Like luci.wireguard, the object exists when its package is installed (a
+  // seeded add-on) or an AmneziaWG interface is; until then it reads as not
+  // installed, as on a stock router.
   if (object === 'luci.amneziawg') {
     if (method !== 'getWgInstances' && method !== 'getAwgInstances') return undefined;
     const net = router.configs.network ?? {};
-    if (!Object.values(net).some((s) => s['.type'] === 'interface' && s.proto === 'amneziawg'))
+    const hasInterface = Object.values(net).some((s) => s['.type'] === 'interface' && s.proto === 'amneziawg');
+    if (!hasInterface && packageInstalled(router, '', 'amneziawg') !== true)
       throw new UbusError(UbusStatus.NOT_FOUND, object, method);
     return instances(router, 'amneziawg');
   }

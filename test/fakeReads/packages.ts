@@ -36,6 +36,11 @@ export function seedPackages(r: FakeRouter, mac: string, addons: Partial<Record<
   }
 }
 
+/** Whether a seeded add-on is installed; undefined when the fixture never named it. */
+export function packageInstalled(r: FakeRouter, mac: string, addon: AddonKey): boolean | undefined {
+  return stateOf(r, mac).status.addons[addon]?.installed;
+}
+
 /** The router's last job, as a finished one left behind. */
 export function seedJob(r: FakeRouter, mac: string, job: Partial<NonNullable<PackagesStatus['job']>>): void {
   const done = structuredClone((installed as PackagesStatus).job!);
