@@ -191,7 +191,10 @@ export function useWayOut(): WayOut & { uplink?: Uplink; viaLan: boolean } {
   const vpn = useMemo(() => {
     if (!hasVpn || !vpnModel || !network.data) return undefined;
     const c = vpnModel.normalizeVpnClient(network.data, firewall.data, dump, live, Math.floor(Date.now() / 1000), dhcp.data);
-    return vpnSummary(c, !!wg.data || !!awg.data);
+    // Only the protocol the tunnel speaks counts as read: WireGuard's object
+    // answers {} on a router where the AmneziaWG read failed, and "read, no
+    // handshake" would claim the tunnel is down when its state is unknown.
+    return vpnSummary(c, c?.amnezia ? !!awg.data : !!wg.data);
   }, [hasVpn, vpnModel, network.data, firewall.data, dump, live, wg.data, awg.data, dhcp.data]);
   const multiwan = useMemo(
     () =>

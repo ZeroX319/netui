@@ -37,13 +37,16 @@ interface Props {
   firewall: UciConfig;
   dump?: InterfaceDump;
   wg?: WgInstances;
+  /** Whether each protocol's live state was read: an unread one is unknown, not down. */
+  wgRead: boolean;
+  awgRead: boolean;
   /** Neither WireGuard nor AmneziaWG is installed: no protocol for the tunnel. */
   noWireguard: boolean;
   nowS: number;
 }
 
 /** The router as a client of a VPN service: status, switch, and the set-up drawer. */
-export function VpnClientSection({ network, firewall, dump, wg, noWireguard, nowS }: Props) {
+export function VpnClientSection({ network, firewall, dump, wg, wgRead, awgRead, noWireguard, nowS }: Props) {
   const apply = useApply();
   const [open, setOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -66,8 +69,11 @@ export function VpnClientSection({ network, firewall, dump, wg, noWireguard, now
     return c ? displayName(c) : ip;
   };
 
-  const tone = !client?.enabled ? 'neutral' : client.live?.connected ? 'ok' : 'warn';
-  const status = !client?.enabled ? 'Off' : client.live?.connected ? 'Connected' : 'Connecting';
+  // Only the protocol the tunnel speaks counts as read: without its answer
+  // the state is unknown, and "Connecting" would be a guess.
+  const liveRead = client?.amnezia ? awgRead : wgRead;
+  const tone = !client?.enabled ? 'neutral' : client.live?.connected ? 'ok' : liveRead ? 'warn' : 'neutral';
+  const status = !client?.enabled ? 'Off' : client.live?.connected ? 'Connected' : liveRead ? 'Connecting' : 'No status';
 
   return (
     <>
@@ -171,6 +177,14 @@ export function VpnClientSection({ network, firewall, dump, wg, noWireguard, now
             <div class="pt-4">
               <Banner tone="warn" role="status" actions={<InstallAddon addon="amneziawg" />}>
                 This tunnel uses AmneziaWG, but its package is no longer installed: it cannot come up until it is back.
+              </Banner>
+            </div>
+          )}
+          {client.amnezia && !awgGone && !awgRead && (
+            <div class="pt-4">
+              <Banner tone="warn" role="status">
+                The router is not answering AmneziaWG status queries, so the tunnel’s state is unknown. If AmneziaWG was
+                installed recently, restart the router so it answers.
               </Banner>
             </div>
           )}

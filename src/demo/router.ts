@@ -1307,6 +1307,11 @@ export class DemoRouter {
         if (!this.installed.amneziawg) throw new Status(UbusStatus.NOT_FOUND);
         return this.wg('amneziawg');
       },
+      // The community ports name the same method getAwgInstances.
+      'luci.amneziawg.getAwgInstances': () => {
+        if (!this.installed.amneziawg) throw new Status(UbusStatus.NOT_FOUND);
+        return this.wg('amneziawg');
+      },
       'mwan3.status': () => {
         if (!this.installed.multiwan) throw new Status(UbusStatus.NOT_FOUND);
         return clone(mwanFixture);

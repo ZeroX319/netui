@@ -486,7 +486,9 @@ const notFound = (err: unknown) =>
 /**
  * Live AmneziaWG state (`awg show all dump`, luci-proto-amneziawg): the same
  * shape as useWgInstances. null: the object is missing, AmneziaWG is not
- * installed (distinct from {}, installed with no interfaces).
+ * installed (distinct from {}, installed with no interfaces). The official
+ * Amnezia package names the method getWgInstances; the community ports
+ * (2Grey's and Asofwar's awg-openwrt) name it getAwgInstances: try both.
  */
 export const useAwgInstances = (refetchInterval: number | false = 10_000, enabled = true) =>
   useQuery({
@@ -496,6 +498,8 @@ export const useAwgInstances = (refetchInterval: number | false = 10_000, enable
         return (await read<import('./types').WgInstances | undefined>('luci.amneziawg', 'getWgInstances')) ?? {};
       } catch (err) {
         if (notFound(err)) return null;
+        if (err instanceof UbusError && err.status === UbusStatus.METHOD_NOT_FOUND)
+          return (await read<import('./types').WgInstances | undefined>('luci.amneziawg', 'getAwgInstances')) ?? {};
         throw err;
       }
     },

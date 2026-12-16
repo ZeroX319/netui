@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, within } from '@testing-library/preact';
-import { RPC_OBJECT_NOT_FOUND, RpcError, TransportError } from '../../api/ubus';
+import { RPC_OBJECT_NOT_FOUND, RpcError, TransportError, UbusError, UbusStatus } from '../../api/ubus';
 import { resetRouter, router, stageOn } from '../../../test/fakeRouter';
 import { renderApp } from '../../../test/renderApp';
 import { type } from '../../../test/dom';
@@ -229,6 +229,44 @@ describe('VPN Service (the router as a client)', () => {
     expect(router.configs.network!.netui_vpnclient_peer!['.type']).toBe('amneziawg_vpnclient');
     // The card shows the tunnel as before, now with its AmneziaWG live state.
     expect(await screen.findByText('All devices')).toBeTruthy();
+  });
+
+  it('says No status, not Connecting, when the AmneziaWG state cannot be read', async () => {
+    const conf = parseWgConf(AWG_CONF) as WgConf;
+    const r = router;
+    stageOn(r, createClientOps(conf, { enabled: true, mode: 'all', devices: [], killSwitch: false, skip: [], sites: [] }, {
+      network: r.configs.network!,
+      firewall: r.configs.firewall!,
+      dhcp: r.configs.dhcp!,
+    }));
+    r.handle('uci', 'apply', {});
+    // The router does not answer AmneziaWG status (its rpcd object is missing).
+    r.overrides.push((c) => (c.object === 'luci.amneziawg' ? new RpcError(RPC_OBJECT_NOT_FOUND, 'Object not found') : undefined));
+    renderApp('#/settings/vpn');
+    expect(await screen.findByText('No status')).toBeTruthy();
+    expect(screen.queryByText('Connecting')).toBeNull();
+    expect(await screen.findByText(/not answering AmneziaWG status queries/)).toBeTruthy();
+  });
+
+  it('reads the state from community builds whose method is getAwgInstances', async () => {
+    const conf = parseWgConf(AWG_CONF) as WgConf;
+    const r = router;
+    stageOn(r, createClientOps(conf, { enabled: true, mode: 'all', devices: [], killSwitch: false, skip: [], sites: [] }, {
+      network: r.configs.network!,
+      firewall: r.configs.firewall!,
+      dhcp: r.configs.dhcp!,
+    }));
+    r.handle('uci', 'apply', {});
+    // The 2Grey/Asofwar ports: the object is there, the official method is not.
+    r.overrides.push((c) =>
+      c.object === 'luci.amneziawg' && c.method === 'getWgInstances'
+        ? new UbusError(UbusStatus.METHOD_NOT_FOUND, c.object, c.method)
+        : undefined,
+    );
+    renderApp('#/settings/vpn');
+    // The fake's peers have never handshaked: read, so Connecting, not No status.
+    expect(await screen.findByText('Connecting')).toBeTruthy();
+    expect(screen.queryByText('No status')).toBeNull();
   });
 
   it('asks for the AmneziaWG package before setting up its file', async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { wayOut, type WayOutInput } from './wayOut';
+import { vpnSummary, wayOut, type WayOutInput } from './wayOut';
+import type { VpnClient } from './vpnClient';
 
 const wan = { name: 'wan', up: true, proto: 'dhcp', device: 'wan', address: '203.0.113.45', gateway: '203.0.113.1', dns: [] };
 const base: WayOutInput = { known: true, uplink: wan, online: true, viaLan: false };
@@ -67,5 +68,30 @@ describe('wayOut', () => {
   it('combines them: on the backup connection, through the VPN', () => {
     const w = wayOut({ ...base, multiwan: { mode: 'failover', wan1: false, wan2: 'online' }, vpn: vpnAll(true, true) });
     expect(w).toMatchObject({ online: true, tone: 'warn', say: 'Your internet is up, on the backup connection, through the VPN service' });
+  });
+});
+
+describe('vpnSummary', () => {
+  const client: VpnClient = {
+    enabled: true,
+    up: true,
+    amnezia: true,
+    endpoint: '203.0.113.7:51820',
+    mode: 'all',
+    devices: [],
+    deviceMacs: {},
+    killSwitch: false,
+    skip: [],
+    sites: [],
+    dns: [],
+    ipv6: false,
+    ipv6Route: 'blocked',
+  };
+
+  it('claims nothing when the live state was not read, down only when it was', () => {
+    expect(vpnSummary(client, false)?.connected).toBeUndefined();
+    expect(vpnSummary(client, true)?.connected).toBe(false);
+    expect(vpnSummary({ ...client, live: { connected: true } as VpnClient['live'] }, true)?.connected).toBe(true);
+    expect(vpnSummary({ ...client, enabled: false }, true)).toBeUndefined();
   });
 });

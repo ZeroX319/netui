@@ -399,11 +399,16 @@ export function TopologyPage() {
   const vpn = useMemo(() => {
     if (!network.data || !vpnModel) return undefined;
     const c = vpnModel.normalizeVpnClient(network.data, firewall.data, ifaces.data, live, Math.floor(Date.now() / 1000), dhcp.data);
-    return topoVpn(c, (ip) => {
-      const cl = clients.find((x) => x.ip === ip);
-      return cl ? displayName(cl) : ip;
-    });
-  }, [vpnModel, network.data, firewall.data, ifaces.data, live, dhcp.data, clients]);
+    return topoVpn(
+      c,
+      (ip) => {
+        const cl = clients.find((x) => x.ip === ip);
+        return cl ? displayName(cl) : ip;
+      },
+      // Only the protocol the tunnel speaks counts as read.
+      c?.amnezia ? awg.data != null : wg.data != null,
+    );
+  }, [vpnModel, network.data, firewall.data, ifaces.data, live, awg.data, wg.data, dhcp.data, clients]);
 
   const apList = useMemo(() => (aps.data ?? []).map((d) => ({ d, clients: clientsOfAp(clients, d.mac) })), [aps.data, clients]);
 
@@ -419,7 +424,7 @@ export function TopologyPage() {
       : [
           { from: 'internet', to: 'gateway', up: internet.online, busy: internet.online, color: 'var(--accent)' },
           ...(wan2 ? [{ from: 'wan2', to: 'gateway', up: wan2.online, busy: wan2.online, color: 'var(--accent)' }] : []),
-          ...(vpn ? [{ from: 'vpn', to: 'gateway', up: vpn.connected, busy: vpn.connected, color: 'var(--accent)' }] : []),
+          ...(vpn ? [{ from: 'vpn', to: 'gateway', up: !!vpn.connected, busy: !!vpn.connected, color: 'var(--accent)' }] : []),
           { from: 'gateway', to: 'wired', up: true, busy: wiredCount > 0, color: 'var(--live)' },
           ...topo.radios.map((r) => ({
             from: 'gateway',
@@ -499,8 +504,8 @@ export function TopologyPage() {
                       label="VPN settings"
                       icon={<IconVpn size={22} />}
                       title="VPN Service"
-                      status={vpn.connected ? 'Connected' : 'Connecting'}
-                      tone={vpn.connected ? 'ok' : 'warn'}
+                      status={vpn.connected === undefined ? 'No status' : vpn.connected ? 'Connected' : 'Connecting'}
+                      tone={vpn.connected === undefined ? 'neutral' : vpn.connected ? 'ok' : 'warn'}
                       line={`${vpn.address ? `${vpn.address} via ` : ''}${vpn.endpoint}`}
                       carries={[vpn.carries]}
                     />

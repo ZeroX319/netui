@@ -286,6 +286,9 @@ export function VpnPage() {
   const live = useMemo(() => ({ ...awg.data, ...wg.data }), [wg.data, awg.data]);
   // The VPN service can be set up with either protocol installed.
   const noVpnProto = noWireguard && awg.data == null;
+  // A failed read is said out loud: the card would otherwise show "Connecting"
+  // for a tunnel whose state nobody read. Missing WireGuard is no error (Install).
+  const liveError = (wg.error && !noWireguard ? wg.error : undefined) ?? awg.error;
   // DDNS is optional (ddns-scripts may not be installed): only a default for the endpoint.
   const ddns = useUci('ddns');
   const apply = useApply();
@@ -327,11 +330,10 @@ export function VpnPage() {
       }
     >
       <LoadError error={error} />
-      {/* Missing WireGuard is not a failure: the cards offer Install. */}
-      {wg.error && !noWireguard && (
+      {liveError && (
         <div class="mb-4">
           <Banner tone="warn" role="status">
-            Live status unavailable: {wg.error.message}
+            Live status unavailable: {liveError.message}
           </Banner>
         </div>
       )}
@@ -382,6 +384,8 @@ export function VpnPage() {
                 firewall={fw}
                 dump={ifaces.data}
                 wg={live}
+                wgRead={!!wg.data}
+                awgRead={awg.data != null}
                 noWireguard={noVpnProto}
                 nowS={nowS}
               />

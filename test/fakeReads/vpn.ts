@@ -102,11 +102,12 @@ function instances(router: Parameters<FakeReadHandler>[3], proto: 'wireguard' | 
 }
 
 export const handle: FakeReadHandler = (object, method, _args, router) => {
-  // AmneziaWG's object answers the same getWgInstances shape for its interfaces.
+  // AmneziaWG's object answers the same shape for its interfaces, as
+  // getWgInstances (official) or getAwgInstances (the community ports).
   // The fake has no package database: the object is there once an AmneziaWG
   // interface is (until then it reads as not installed, as on a stock router).
   if (object === 'luci.amneziawg') {
-    if (method !== 'getWgInstances') return undefined;
+    if (method !== 'getWgInstances' && method !== 'getAwgInstances') return undefined;
     const net = router.configs.network ?? {};
     if (!Object.values(net).some((s) => s['.type'] === 'interface' && s.proto === 'amneziawg'))
       throw new UbusError(UbusStatus.NOT_FOUND, object, method);

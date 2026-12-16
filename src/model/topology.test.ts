@@ -240,6 +240,12 @@ describe('topoVpn', () => {
       rest: 'Everything else',
     });
   });
+
+  it('claims nothing about the connection when its live state was not read', () => {
+    expect(topoVpn({ ...base, live: undefined }, name, false)?.connected).toBeUndefined();
+    // Read, but no instance: down, not unknown.
+    expect(topoVpn({ ...base, live: undefined }, name, true)?.connected).toBe(false);
+  });
 });
 
 describe('topoWan2', () => {
