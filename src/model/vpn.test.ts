@@ -418,6 +418,13 @@ describe('getWgInstances normalization (synthetic sample: no connected peer has 
     };
     expect(normalizeVpn(net, undefined, undefined, undefined, 0)).toEqual({ servers: [], others: ['vpnc'] });
   });
+
+  it('lists AmneziaWG interfaces as others: the server forms write plain WireGuard', () => {
+    const net: UciConfig = {
+      awg0: { '.anonymous': false, '.index': 0, '.name': 'awg0', '.type': 'interface', proto: 'amneziawg', private_key: 'x', listen_port: '51820' },
+    };
+    expect(normalizeVpn(net, undefined, undefined, undefined, 0)).toEqual({ servers: [], others: ['awg0'] });
+  });
 });
 
 describe('client configuration', () => {

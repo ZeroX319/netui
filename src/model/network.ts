@@ -28,7 +28,7 @@ export interface Uplink {
 }
 
 /** VPN client protocols: their default route runs inside the real uplink. */
-const TUNNEL_PROTOS = new Set(['wireguard', 'openvpn', 'openconnect', 'vpnc']);
+const TUNNEL_PROTOS = new Set(['wireguard', 'amneziawg', 'openvpn', 'openconnect', 'vpnc']);
 
 /**
  * An interface's default route in the main table: the way to the internet.
@@ -198,7 +198,9 @@ export function normalizeNetworks(
   const pools = dhcp ? sectionsOfType(dhcp, 'dhcp') : [];
   return sectionsOfType(network, 'interface')
     // VPN tunnels are managed on the VPN page.
-    .filter((s) => s['.name'] !== 'loopback' && !wan.has(s['.name']) && str(s.proto) !== 'wireguard')
+    .filter(
+      (s) => s['.name'] !== 'loopback' && !wan.has(s['.name']) && str(s.proto) !== 'wireguard' && str(s.proto) !== 'amneziawg',
+    )
     .map((s) => {
       const id = s['.name'];
       const pool = pools.find((p) => str(p.interface) === id);

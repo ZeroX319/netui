@@ -4,8 +4,12 @@
 //
 //   network.vpnclient              proto wireguard, private_key, addresses,
 //                                  netui_dns (the file's DNS), dns (= netui_dns,
-//                                  all devices only), mtu (if the file has one)
-//   network.netui_vpnclient_peer   wireguard_vpnclient: public_key,
+//                                  all devices only), mtu (if the file has one).
+//                                  An AmneziaWG file (Jc, S1, H1, ... in its
+//                                  [Interface]) makes it proto amneziawg with
+//                                  those options as awg_jc, awg_s1, awg_h1, ...
+//   network.netui_vpnclient_peer   wireguard_vpnclient (amneziawg_vpnclient for
+//                                  an AmneziaWG file): public_key,
 //                                  preshared_key, endpoint_host/port,
 //                                  allowed_ips 0.0.0.0/0 (+ ::/0),
 //                                  route_allowed_ips 0, persistent_keepalive
@@ -74,7 +78,7 @@ import { bool, diffSection, list, sectionsOfType, str, type UciOp } from '../api
 import { inSubnet, isIPv4, parseCidr } from '../lib/ip';
 import { isHostname, isIPv6 } from './dns';
 import { wanZoneName } from './network';
-import { normalizePeerLive, restartOps, type PeerLive } from './vpn';
+import { isWgProto, normalizePeerLive, restartOps, type PeerLive } from './vpn';
 
 import { CLIENT_IFACE, CLIENT_TABLE, clientSection } from './vpnClientNames';
 
@@ -130,11 +134,46 @@ export interface WgConf {
   keepalive?: string;
   /** The file routes IPv6 too (::/0 and an IPv6 address). */
   ipv6: boolean;
+  /**
+   * AmneziaWG obfuscation options as UCI writes them (awg_jc, awg_h1, ...),
+   * from the file's Jc, Jmin, Jmax, S1-S4, H1-H4, I1-I5 lines. Present only in
+   * AmneziaWG files: they make the interface proto amneziawg.
+   */
+  awg?: Record<string, string>;
 }
 
 const isKey = (v: string | undefined) => !!v && /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$/.test(v);
 
-/** Read a WireGuard .conf as providers hand them out: one [Interface], one [Peer], all traffic. */
+/**
+ * AmneziaWG's [Interface] options (lowercased as parsed) and the UCI options
+ * netifd's proto/amneziawg.sh reads. Values pass through as written: H1-H4 may
+ * be ranges ("N-M"), I1-I5 CPS descriptions with spaces and angle brackets.
+ */
+const AWG_OPTIONS: Record<string, string> = {
+  jc: 'awg_jc',
+  jmin: 'awg_jmin',
+  jmax: 'awg_jmax',
+  s1: 'awg_s1',
+  s2: 'awg_s2',
+  s3: 'awg_s3',
+  s4: 'awg_s4',
+  h1: 'awg_h1',
+  h2: 'awg_h2',
+  h3: 'awg_h3',
+  h4: 'awg_h4',
+  i1: 'awg_i1',
+  i2: 'awg_i2',
+  i3: 'awg_i3',
+  i4: 'awg_i4',
+  i5: 'awg_i5',
+  headerprotectionkey: 'awg_header_protection_key',
+};
+
+/**
+ * Read a WireGuard .conf as providers hand them out: one [Interface], one
+ * [Peer], all traffic. AmneziaWG files (the Amnezia app's) carry obfuscation
+ * options in [Interface]; they are kept, and make the setup AmneziaWG.
+ */
 export function parseWgConf(text: string): WgConf | { error: string } {
   const sections: Record<string, string>[] = [];
   let names: string[] = [];
@@ -182,6 +221,11 @@ export function parseWgConf(text: string): WgConf | { error: string } {
   if (!allowed.includes('0.0.0.0/0')) {
     return { error: 'This file does not send all traffic through the VPN (AllowedIPs has no 0.0.0.0/0).' };
   }
+  const awg: Record<string, string> = {};
+  for (const [key, option] of Object.entries(AWG_OPTIONS)) {
+    const v = iface[key]?.trim();
+    if (v) awg[option] = v;
+  }
   return {
     privateKey: iface.privatekey!,
     addresses,
@@ -194,6 +238,7 @@ export function parseWgConf(text: string): WgConf | { error: string } {
     keepalive:
       peer.persistentkeepalive && /^\d+$/.test(peer.persistentkeepalive) ? peer.persistentkeepalive : undefined,
     ipv6: allowed.includes('::/0') && addresses.some((a) => a.includes(':')),
+    ...(Object.keys(awg).length ? { awg } : {}),
   };
 }
 
@@ -265,6 +310,8 @@ export type ClientMode = 'all' | 'some' | 'sites';
 export interface VpnClient {
   enabled: boolean;
   up: boolean;
+  /** AmneziaWG (proto amneziawg): WireGuard with obfuscation, from an Amnezia file. */
+  amnezia: boolean;
   endpoint: string;
   address?: string;
   mode: ClientMode;
@@ -302,7 +349,8 @@ export function normalizeVpnClient(
 ): VpnClient | undefined {
   const s = network[CLIENT_IFACE];
   const peer = network[clientSection.peer];
-  if (!s || str(s.proto) !== 'wireguard' || !peer) return undefined;
+  const proto = str(s?.proto);
+  if (!s || !isWgProto(proto) || !peer) return undefined;
   const status = wg?.[CLIENT_IFACE]?.peers.find((p) => p.public_key === str(peer.public_key));
   const kill = firewall?.[clientSection.kill];
   const host = str(peer.endpoint_host) ?? '';
@@ -310,6 +358,7 @@ export function normalizeVpnClient(
   return {
     enabled: !bool(s.disabled, false),
     up: dump?.interface.find((i) => i.interface === CLIENT_IFACE)?.up ?? false,
+    amnezia: proto === 'amneziawg',
     endpoint: host.includes(':') ? `[${host}]:${str(peer.endpoint_port)}` : `${host}:${str(peer.endpoint_port)}`,
     address: list(s.addresses)
       .find((a) => parseCidr(a))
@@ -464,7 +513,7 @@ export function reachedFromOutside(network: UciConfig, firewall: UciConfig): { f
     (x) => (str(x.target) ?? 'DNAT') === 'DNAT' && str(x.enabled) !== '0',
   ).length;
   const servers = sectionsOfType(network, 'interface')
-    .filter((x) => str(x.proto) === 'wireguard' && x['.name'] !== CLIENT_IFACE && str(x.listen_port) && str(x.disabled) !== '1')
+    .filter((x) => isWgProto(str(x.proto)) && x['.name'] !== CLIENT_IFACE && str(x.listen_port) && str(x.disabled) !== '1')
     .map((x) => x['.name']);
   return { forwards, servers };
 }
@@ -833,10 +882,14 @@ function sync(wanted: Wanted, current: { config: Config; name: string }[], ctx: 
 }
 
 export function createClientOps(conf: WgConf, d: ClientDraft, ctx: Ctx): UciOp[] {
+  // An AmneziaWG file's obfuscation options need netifd's amneziawg handler
+  // (the amneziawg add-on); its peer sections are typed amneziawg_<iface>.
+  const proto = conf.awg ? 'amneziawg' : 'wireguard';
   const iface: Record<string, UciValue> = {
-    proto: 'wireguard',
+    proto,
     private_key: conf.privateKey,
     addresses: conf.addresses,
+    ...conf.awg,
   };
   if (conf.dns.length) {
     iface.netui_dns = conf.dns;
@@ -866,7 +919,7 @@ export function createClientOps(conf: WgConf, d: ClientDraft, ctx: Ctx): UciOp[]
     // Replacing an earlier setup: start from nothing.
     ...deleteSections(ctx),
     add('network', CLIENT_IFACE, 'interface', iface),
-    add('network', clientSection.peer, `wireguard_${CLIENT_IFACE}`, peer),
+    add('network', clientSection.peer, `${proto}_${CLIENT_IFACE}`, peer),
     add('firewall', clientSection.zone, 'zone', {
       name: CLIENT_IFACE,
       network: [CLIENT_IFACE],

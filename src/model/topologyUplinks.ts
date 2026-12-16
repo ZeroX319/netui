@@ -9,7 +9,8 @@ import type { WanChoice } from './wanRules';
 
 /** The VPN client next to the internet connection, and which traffic each carries. */
 export interface TopoVpn {
-  connected: boolean;
+  /** undefined: its live state could not be read (not the same as down). */
+  connected: boolean | undefined;
   address?: string;
   endpoint: string;
   /** What goes through the VPN. */
@@ -25,8 +26,12 @@ function some(xs: string[]): string {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** Undefined while the VPN client is not set up or switched off. */
-export function topoVpn(c: VpnClient | undefined, name: (ip: string) => string): TopoVpn | undefined {
+/**
+ * Undefined while the VPN client is not set up or switched off. `liveRead`:
+ * whether the tunnel's protocol answered its live state; without it the
+ * connection is unknown, not down.
+ */
+export function topoVpn(c: VpnClient | undefined, name: (ip: string) => string, liveRead = true): TopoVpn | undefined {
   if (!c?.enabled) return undefined;
   const carries =
     c.mode === 'all'
@@ -39,7 +44,7 @@ export function topoVpn(c: VpnClient | undefined, name: (ip: string) => string):
     c.mode === 'all'
       ? `Only the VPN connection itself${skipped}${c.killSwitch ? ' (kill switch on: nothing else if the VPN drops)' : ''}`
       : 'Everything else';
-  return { connected: !!c.live?.connected, address: c.address, endpoint: c.endpoint, carries, rest };
+  return { connected: liveRead ? !!c.live?.connected : undefined, address: c.address, endpoint: c.endpoint, carries, rest };
 }
 
 /** Multi-WAN's second connection next to the first, and which traffic each carries. */

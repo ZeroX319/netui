@@ -385,6 +385,8 @@ export interface IwinfoSurvey {
 // getWgInstances was recorded empty ({}); the populated shape below is typed
 // from the ucode source, which splits `wg show all dump` lines, so every
 // number arrives as a string ("0" handshake = never, "off" keepalive/fwmark).
+// luci.amneziawg answers the same shape from `awg show all dump`, as
+// getWgInstances (official) or getAwgInstances (the community ports).
 
 export interface WgKeyPair {
   keys: { priv: string; pub: string };
@@ -883,6 +885,7 @@ export type AddonKey =
   | 'upnp'
   | 'ddns'
   | 'wireguard'
+  | 'amneziawg'
   | 'schedule'
   | 'steering'
   | 'speedtest'

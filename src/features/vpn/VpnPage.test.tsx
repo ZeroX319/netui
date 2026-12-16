@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, within } from '@testing-library/preact';
-import { RPC_OBJECT_NOT_FOUND, RpcError, TransportError } from '../../api/ubus';
+import { RPC_OBJECT_NOT_FOUND, RpcError, TransportError, UbusError, UbusStatus } from '../../api/ubus';
 import { resetRouter, router, stageOn } from '../../../test/fakeRouter';
 import { renderApp } from '../../../test/renderApp';
 import { type } from '../../../test/dom';
@@ -190,6 +190,11 @@ describe('VPN Service (the router as a client)', () => {
   });
 
   const CONF = `[Interface]\nPrivateKey = ${fakeKey('CLIENT')}\nAddress = 10.66.0.2/32\nDNS = 10.66.0.1\n\n[Peer]\nPublicKey = ${fakeKey('PROVIDER')}\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.net:51820\n`;
+  // An Amnezia app file: obfuscation options in [Interface].
+  const AWG_CONF = CONF.replace(
+    'DNS = 10.66.0.1',
+    'DNS = 10.66.0.1\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 68\nS2 = 149\nH1 = 100-200\nH2 = 300-400\nH3 = 500-600\nH4 = 700-800',
+  );
 
   it('sets up from a pasted provider file and shows it', async () => {
     renderApp('#/settings/vpn');
@@ -209,6 +214,70 @@ describe('VPN Service (the router as a client)', () => {
     expect(router.configs.network!.netui_vpnclient_all6).toMatchObject({ in: 'lan', action: 'unreachable' });
     // The private key only went to the router: never into the page after setup.
     expect(document.body.textContent).not.toContain(fakeKey('CLIENT'));
+  });
+
+  it('sets up an AmneziaWG file as proto amneziawg, keeping its obfuscation options', async () => {
+    seedPackages(router, '', { amneziawg: true });
+    renderApp('#/settings/vpn');
+    fireEvent.click(await screen.findByRole('button', { name: 'Set Up' }));
+    const drawer = await screen.findByRole('complementary');
+    fireEvent.input(within(drawer).getByLabelText('Configuration'), { target: { value: AWG_CONF } });
+    await within(drawer).findByText('AmneziaWG (WireGuard with obfuscation)');
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Set Up' }));
+    await applyReviewed();
+    expect(router.configs.network!.vpnclient).toMatchObject({ proto: 'amneziawg', awg_jc: '4', awg_h1: '100-200', awg_s2: '149' });
+    expect(router.configs.network!.netui_vpnclient_peer!['.type']).toBe('amneziawg_vpnclient');
+    // The card shows the tunnel as before, now with its AmneziaWG live state.
+    expect(await screen.findByText('All devices')).toBeTruthy();
+  });
+
+  it('says No status, not Connecting, when the AmneziaWG state cannot be read', async () => {
+    const conf = parseWgConf(AWG_CONF) as WgConf;
+    const r = router;
+    stageOn(r, createClientOps(conf, { enabled: true, mode: 'all', devices: [], killSwitch: false, skip: [], sites: [] }, {
+      network: r.configs.network!,
+      firewall: r.configs.firewall!,
+      dhcp: r.configs.dhcp!,
+    }));
+    r.handle('uci', 'apply', {});
+    // The router does not answer AmneziaWG status (its rpcd object is missing).
+    r.overrides.push((c) => (c.object === 'luci.amneziawg' ? new RpcError(RPC_OBJECT_NOT_FOUND, 'Object not found') : undefined));
+    renderApp('#/settings/vpn');
+    expect(await screen.findByText('No status')).toBeTruthy();
+    expect(screen.queryByText('Connecting')).toBeNull();
+    expect(await screen.findByText(/not answering AmneziaWG status queries/)).toBeTruthy();
+  });
+
+  it('reads the state from community builds whose method is getAwgInstances', async () => {
+    const conf = parseWgConf(AWG_CONF) as WgConf;
+    const r = router;
+    stageOn(r, createClientOps(conf, { enabled: true, mode: 'all', devices: [], killSwitch: false, skip: [], sites: [] }, {
+      network: r.configs.network!,
+      firewall: r.configs.firewall!,
+      dhcp: r.configs.dhcp!,
+    }));
+    r.handle('uci', 'apply', {});
+    // The 2Grey/Asofwar ports: the object is there, the official method is not.
+    r.overrides.push((c) =>
+      c.object === 'luci.amneziawg' && c.method === 'getWgInstances'
+        ? new UbusError(UbusStatus.METHOD_NOT_FOUND, c.object, c.method)
+        : undefined,
+    );
+    renderApp('#/settings/vpn');
+    // The fake's peers have never handshaked: read, so Connecting, not No status.
+    expect(await screen.findByText('Connecting')).toBeTruthy();
+    expect(screen.queryByText('No status')).toBeNull();
+  });
+
+  it('asks for the AmneziaWG package before setting up its file', async () => {
+    seedPackages(router, '', { amneziawg: false });
+    renderApp('#/settings/vpn');
+    fireEvent.click(await screen.findByRole('button', { name: 'Set Up' }));
+    const drawer = await screen.findByRole('complementary');
+    fireEvent.input(within(drawer).getByLabelText('Configuration'), { target: { value: AWG_CONF } });
+    expect(await within(drawer).findByText(/This file uses AmneziaWG/)).toBeTruthy();
+    expect(within(drawer).getByRole('button', { name: 'Install' })).toBeTruthy();
+    expect((within(drawer).getByRole('button', { name: 'Set Up' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('says what it can do before it is set up', async () => {

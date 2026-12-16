@@ -400,6 +400,7 @@ export const INSTALLED: Record<AddonKey, boolean> = {
   upnp: true,
   ddns: true,
   wireguard: true,
+  amneziawg: false,
   schedule: true,
   steering: true,
   speedtest: true,

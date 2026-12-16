@@ -87,7 +87,7 @@ export interface VpnServer {
 
 export interface VpnModel {
   servers: VpnServer[];
-  /** WireGuard interfaces without a listen port: tunnels to elsewhere, left to LuCI. */
+  /** WireGuard interfaces without a listen port, and AmneziaWG ones: tunnels left to LuCI. */
   others: string[];
 }
 
@@ -107,6 +107,12 @@ export const fwSection = {
 const ownedSections = (iface: string) => Object.values(fwSection).map((f) => f(iface));
 
 export const peerType = (iface: string) => `wireguard_${iface}`;
+
+/**
+ * WireGuard and AmneziaWG (WireGuard with obfuscation, proto amneziawg): the
+ * same interface and peer layout, the peer sections typed `<proto>_<iface>`.
+ */
+export const isWgProto = (proto: string | undefined) => proto === 'wireguard' || proto === 'amneziawg';
 
 // ---------------------------------------------------------------------------
 // Normalizing
@@ -193,13 +199,15 @@ export function normalizeVpn(
   const servers: VpnServer[] = [];
   const others: string[] = [];
   for (const s of sectionsOfType(network, 'interface')) {
-    if (str(s.proto) !== 'wireguard') continue;
+    const proto = str(s.proto);
+    if (!isWgProto(proto)) continue;
     const iface = s['.name'];
     // The router as a client of a VPN service: model/vpnClient.
     if (network[`netui_${iface}_peer`]) continue;
     const managed = !!firewall?.[fwSection.zone(iface)];
     const port = Number(str(s.listen_port));
-    if (!str(s.listen_port) && !managed) {
+    // AmneziaWG interfaces are left to LuCI: the server forms write plain WireGuard.
+    if (proto === 'amneziawg' || (!str(s.listen_port) && !managed)) {
       others.push(iface);
       continue;
     }
@@ -234,7 +242,7 @@ const overlaps = (a: { address: string; prefix: number }, b: { address: string; 
 /** Subnets a new VPN must not overlap: every attached subnet plus other WireGuard addresses. */
 export function takenSubnets(attached: Subnet[], network: UciConfig): { address: string; prefix: number; network: string }[] {
   const wg = sectionsOfType(network, 'interface')
-    .filter((s) => str(s.proto) === 'wireguard')
+    .filter((s) => isWgProto(str(s.proto)))
     .flatMap((s) =>
       list(s.addresses).flatMap((a) => {
         const c = parseCidr(a);
@@ -345,7 +353,7 @@ export function serverDraft(s: VpnServer): Omit<ServerDraft, 'name' | 'cidr'> {
 
 function wgPorts(network: UciConfig, except?: string): number[] {
   return sectionsOfType(network, 'interface')
-    .filter((s) => str(s.proto) === 'wireguard' && s['.name'] !== except)
+    .filter((s) => isWgProto(str(s.proto)) && s['.name'] !== except)
     .map((s) => Number(str(s.listen_port)))
     .filter((p) => p > 0);
 }

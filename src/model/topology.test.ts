@@ -197,6 +197,7 @@ describe('topoVpn', () => {
   const base: VpnClient = {
     enabled: true,
     up: true,
+    amnezia: false,
     endpoint: '203.0.113.7:51820',
     address: '10.2.0.2',
     mode: 'all',
@@ -238,6 +239,12 @@ describe('topoVpn', () => {
       carries: '2 devices: Desktop, 10.0.1.5',
       rest: 'Everything else',
     });
+  });
+
+  it('claims nothing about the connection when its live state was not read', () => {
+    expect(topoVpn({ ...base, live: undefined }, name, false)?.connected).toBeUndefined();
+    // Read, but no instance: down, not unknown.
+    expect(topoVpn({ ...base, live: undefined }, name, true)?.connected).toBe(false);
   });
 });
 

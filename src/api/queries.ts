@@ -461,19 +461,50 @@ export const useSurvey = (device: string | undefined, refetchInterval = LIVE_MS)
     refetchInterval,
   });
 
-// --- VPN (WireGuard) ----------------------------------------------------------
+// --- VPN (WireGuard, AmneziaWG) -----------------------------------------------
 
 export const vpnKeys = {
   wgInstances: ['luci.wireguard', 'getWgInstances'] as const,
+  awgInstances: ['luci.amneziawg', 'getWgInstances'] as const,
 };
 
 /** Live WireGuard state (`wg show all dump`): handshakes, endpoints, transfer. */
-export const useWgInstances = (refetchInterval: number | false = 10_000) =>
+export const useWgInstances = (refetchInterval: number | false = 10_000, enabled = true) =>
   useQuery({
     queryKey: vpnKeys.wgInstances,
     // No instances: rpcd sends a bare [0] (no data), not {}.
     queryFn: async () => (await read<import('./types').WgInstances | undefined>('luci.wireguard', 'getWgInstances')) ?? {},
     refetchInterval,
+    enabled,
+  });
+
+/** Whether an rpcd object is missing (its package is not installed). */
+const notFound = (err: unknown) =>
+  (err instanceof RpcError && err.code === RPC_OBJECT_NOT_FOUND) ||
+  (err instanceof UbusError && err.status === UbusStatus.NOT_FOUND);
+
+/**
+ * Live AmneziaWG state (`awg show all dump`, luci-proto-amneziawg): the same
+ * shape as useWgInstances. null: the object is missing, AmneziaWG is not
+ * installed (distinct from {}, installed with no interfaces). The official
+ * Amnezia package names the method getWgInstances; the community ports
+ * (2Grey's and Asofwar's awg-openwrt) name it getAwgInstances: try both.
+ */
+export const useAwgInstances = (refetchInterval: number | false = 10_000, enabled = true) =>
+  useQuery({
+    queryKey: vpnKeys.awgInstances,
+    queryFn: async () => {
+      try {
+        return (await read<import('./types').WgInstances | undefined>('luci.amneziawg', 'getWgInstances')) ?? {};
+      } catch (err) {
+        if (notFound(err)) return null;
+        if (err instanceof UbusError && err.status === UbusStatus.METHOD_NOT_FOUND)
+          return (await read<import('./types').WgInstances | undefined>('luci.amneziawg', 'getAwgInstances')) ?? {};
+        throw err;
+      }
+    },
+    refetchInterval,
+    enabled,
   });
 
 // ---------------------------------------------------------------------------

@@ -12,11 +12,8 @@
 //   - An access point gets its internet through its LAN (lanUplink).
 
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { useQuery } from '@tanstack/react-query';
-import { useDevices, useInterfaces, useUci, vpnKeys } from '../api/queries';
-import { read } from '../api/ubus';
+import { useAwgInstances, useDevices, useInterfaces, useUci, useWgInstances } from '../api/queries';
 import { usePackages } from '../api/packages';
-import type { WgInstances } from '../api/types';
 import type { InterfaceDump, UciConfig } from '../api/types';
 import { readMultiWan, wan2State, type MultiWan, type Wan2State } from './multiwan';
 import { findUplink, lanUplink, networkLabel, uplinkOnline, wanNetworks, type Uplink } from './network';
@@ -176,13 +173,11 @@ export function useWayOut(): WayOut & { uplink?: Uplink; viaLan: boolean } {
   const mwanInstalled = usePackages(undefined, hasMwan).data?.addons.multiwan?.installed;
   const wireless = useUci('wireless', hasMwan);
   const dhcp = useUci('dhcp', hasVpn);
-  // The tunnel's handshakes, only where there is a VPN service (the same query as the VPN page's).
-  const wg = useQuery({
-    queryKey: vpnKeys.wgInstances,
-    queryFn: async () => (await read<WgInstances | undefined>('luci.wireguard', 'getWgInstances')) ?? {},
-    refetchInterval: 10_000,
-    enabled: hasVpn,
-  });
+  // The tunnel's handshakes, only where there is a VPN service (the same
+  // queries as the VPN page's): WireGuard's and AmneziaWG's, merged by interface.
+  const wg = useWgInstances(10_000, hasVpn);
+  const awg = useAwgInstances(10_000, hasVpn);
+  const live = useMemo(() => ({ ...awg.data, ...wg.data }), [wg.data, awg.data]);
   const [vpnModel, setVpnModel] = useState<typeof import('./vpnClient')>();
   useEffect(() => {
     if (hasVpn && !vpnModel) void import('./vpnClient').then(setVpnModel);
@@ -195,9 +190,12 @@ export function useWayOut(): WayOut & { uplink?: Uplink; viaLan: boolean } {
 
   const vpn = useMemo(() => {
     if (!hasVpn || !vpnModel || !network.data) return undefined;
-    const c = vpnModel.normalizeVpnClient(network.data, firewall.data, dump, wg.data, Math.floor(Date.now() / 1000), dhcp.data);
-    return vpnSummary(c, !!wg.data);
-  }, [hasVpn, vpnModel, network.data, firewall.data, dump, wg.data, dhcp.data]);
+    const c = vpnModel.normalizeVpnClient(network.data, firewall.data, dump, live, Math.floor(Date.now() / 1000), dhcp.data);
+    // Only the protocol the tunnel speaks counts as read: WireGuard's object
+    // answers {} on a router where the AmneziaWG read failed, and "read, no
+    // handshake" would claim the tunnel is down when its state is unknown.
+    return vpnSummary(c, c?.amnezia ? !!awg.data : !!wg.data);
+  }, [hasVpn, vpnModel, network.data, firewall.data, dump, live, wg.data, awg.data, dhcp.data]);
   const multiwan = useMemo(
     () =>
       hasMwan && mwanInstalled !== false && network.data && mwan3.data && dump ? multiwanState(network.data, mwan3.data, wireless.data, dump) : undefined,

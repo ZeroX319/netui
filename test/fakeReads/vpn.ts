@@ -1,16 +1,17 @@
-// luci.wireguard for the fake router.
+// luci.wireguard and luci.amneziawg for the fake router.
 //
 // generateKeyPair / generatePsk answer in the recorded shape (the recordings
 // hold fake keys) but with a fresh fake key per call, so tests can tell the
 // server's, each client's private and preshared keys apart.
 //
 // getWgInstances is derived from the applied network config: every enabled
-// proto-wireguard interface is "running", its peers have never handshaked.
-// Tests put a connected peer in with `router.overrides`, see
-// SYNTHETIC_WG_INSTANCES.
+// interface of the object's protocol (wireguard, amneziawg) is "running", its
+// peers have never handshaked. Tests put a connected peer in with
+// `router.overrides`, see SYNTHETIC_WG_INSTANCES.
 
 import type { FakeReadHandler } from '../fakeRouter';
 import type { UciSection, WgInstances, WgKeyPair, WgPsk } from '../../src/api/types';
+import { UbusError, UbusStatus } from '../../src/api/ubus';
 import keyPairRecording from '../fixtures/ubus/dl-wrx36/plain/luci.wireguard.generateKeyPair.json';
 import pskRecording from '../fixtures/ubus/dl-wrx36/plain/luci.wireguard.generatePsk.json';
 import emptyRecording from '../fixtures/ubus/dl-wrx36/plain/luci.wireguard.getWgInstances.json';
@@ -69,7 +70,49 @@ export const SYNTHETIC_WG_INSTANCES: WgInstances = {
   },
 };
 
+/** The running instances of one protocol, as `wg show all dump` / `awg show all dump` give them. */
+function instances(router: Parameters<FakeReadHandler>[3], proto: 'wireguard' | 'amneziawg'): WgInstances | null {
+  const net = router.configs.network ?? {};
+  const out: WgInstances = {};
+  const sections: UciSection[] = Object.values(net);
+  for (const s of sections) {
+    if (s['.type'] !== 'interface' || s.proto !== proto || s.disabled === '1') continue;
+    const name = s['.name'];
+    out[name] = {
+      name,
+      public_key: typeof s.private_key === 'string' ? pubOf(s.private_key) : '(none)',
+      listen_port: typeof s.listen_port === 'string' ? s.listen_port : '0',
+      fwmark: 'off',
+      peers: sections
+        .filter((p) => p['.type'] === `${proto}_${name}` && p.disabled !== '1')
+        .map((p) => ({
+          name: typeof p.description === 'string' ? p.description : null,
+          public_key: String(p.public_key),
+          endpoint: '(none)',
+          allowed_ips: [],
+          latest_handshake: '0',
+          transfer_rx: '0',
+          transfer_tx: '0',
+          persistent_keepalive: 'off',
+        })),
+    };
+  }
+  // Like rpcd over HTTP: an empty object comes back as a bare [0], no data.
+  return Object.keys(out).length ? out : null;
+}
+
 export const handle: FakeReadHandler = (object, method, _args, router) => {
+  // AmneziaWG's object answers the same shape for its interfaces, as
+  // getWgInstances (official) or getAwgInstances (the community ports).
+  // The fake has no package database: the object is there once an AmneziaWG
+  // interface is (until then it reads as not installed, as on a stock router).
+  if (object === 'luci.amneziawg') {
+    if (method !== 'getWgInstances' && method !== 'getAwgInstances') return undefined;
+    const net = router.configs.network ?? {};
+    if (!Object.values(net).some((s) => s['.type'] === 'interface' && s.proto === 'amneziawg'))
+      throw new UbusError(UbusStatus.NOT_FOUND, object, method);
+    return instances(router, 'amneziawg');
+  }
   if (object !== 'luci.wireguard') return undefined;
   switch (method) {
     case 'generateKeyPair': {
@@ -78,35 +121,8 @@ export const handle: FakeReadHandler = (object, method, _args, router) => {
     }
     case 'generatePsk':
       return { psk: fakeKey(`PSK-${++counter}-netui-test`) } satisfies WgPsk;
-    case 'getWgInstances': {
-      const net = router.configs.network ?? {};
-      const out: WgInstances = {};
-      const sections: UciSection[] = Object.values(net);
-      for (const s of sections) {
-        if (s['.type'] !== 'interface' || s.proto !== 'wireguard' || s.disabled === '1') continue;
-        const name = s['.name'];
-        out[name] = {
-          name,
-          public_key: typeof s.private_key === 'string' ? pubOf(s.private_key) : '(none)',
-          listen_port: typeof s.listen_port === 'string' ? s.listen_port : '0',
-          fwmark: 'off',
-          peers: sections
-            .filter((p) => p['.type'] === `wireguard_${name}` && p.disabled !== '1')
-            .map((p) => ({
-              name: typeof p.description === 'string' ? p.description : null,
-              public_key: String(p.public_key),
-              endpoint: '(none)',
-              allowed_ips: [],
-              latest_handshake: '0',
-              transfer_rx: '0',
-              transfer_tx: '0',
-              persistent_keepalive: 'off',
-            })),
-        };
-      }
-      // Like rpcd over HTTP: an empty object comes back as a bare [0], no data.
-      return Object.keys(out).length ? out : null;
-    }
+    case 'getWgInstances':
+      return instances(router, 'wireguard');
   }
   return undefined;
 };

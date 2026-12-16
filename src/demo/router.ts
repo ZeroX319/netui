@@ -545,7 +545,7 @@ export class DemoRouter {
       out[w.ifname] = base('Network device', 'wlan', w.bssid, tx, rx);
     }
     for (const s of Object.values(net)) {
-      if (s['.type'] === 'interface' && str(s.proto) === 'wireguard' && str(s.disabled) !== '1') {
+      if (s['.type'] === 'interface' && (str(s.proto) === 'wireguard' || str(s.proto) === 'amneziawg') && str(s.disabled) !== '1') {
         const up = (now() - this.boot) * 900;
         out[s['.name']] = base('Network device', undefined, '', up * 0.4, up, { mtu: 1420 });
       }
@@ -608,7 +608,7 @@ export class DemoRouter {
           route: [{ target: '::', mask: 0, nexthop: 'fe80::1', source: `${WAN.address6}/64` }],
           'dns-server': ['2001:db8:4a2::53'],
         });
-      } else if (proto === 'wireguard') {
+      } else if (proto === 'wireguard' || proto === 'amneziawg') {
         const addrs = list(s.addresses).map(cidr).filter((a): a is IfaceAddress => !!a);
         Object.assign(i, { up: true, uptime, device: name, l3_device: name, 'ipv4-address': addrs, route: [] });
       } else if (name === 'loopback' || device === 'lo') {
@@ -1144,14 +1144,14 @@ export class DemoRouter {
     };
   }
 
-  private wg(): WgInstances {
+  private wg(proto: 'wireguard' | 'amneziawg' = 'wireguard'): WgInstances {
     const out: WgInstances = {};
     const net = this.uci.committed('network');
     const t = Math.floor(now());
     for (const s of Object.values(net)) {
-      if (s['.type'] !== 'interface' || str(s.proto) !== 'wireguard') continue;
+      if (s['.type'] !== 'interface' || str(s.proto) !== proto) continue;
       const name = s['.name'];
-      const peers = Object.values(net).filter((p) => p['.type'] === `wireguard_${name}` && str(p.disabled) !== '1');
+      const peers = Object.values(net).filter((p) => p['.type'] === `${proto}_${name}` && str(p.disabled) !== '1');
       out[name] = {
         name,
         public_key: 'Hx9cQ2mB7vR4tY1wE6uI3oP8aS5dF0gJ2kL7zX4cV1n=',
@@ -1303,6 +1303,15 @@ export class DemoRouter {
       'luci.wireguard.getWgInstances': () => this.wg(),
       'luci.wireguard.generateKeyPair': () => ({ keys: { priv: randomKey(), pub: randomKey() } }),
       'luci.wireguard.generatePsk': () => ({ psk: randomKey() }),
+      'luci.amneziawg.getWgInstances': () => {
+        if (!this.installed.amneziawg) throw new Status(UbusStatus.NOT_FOUND);
+        return this.wg('amneziawg');
+      },
+      // The community ports name the same method getAwgInstances.
+      'luci.amneziawg.getAwgInstances': () => {
+        if (!this.installed.amneziawg) throw new Status(UbusStatus.NOT_FOUND);
+        return this.wg('amneziawg');
+      },
       'mwan3.status': () => {
         if (!this.installed.multiwan) throw new Status(UbusStatus.NOT_FOUND);
         return clone(mwanFixture);
@@ -1580,6 +1589,7 @@ const PACKAGE_NAMES: Record<AddonKey, string> = {
   upnp: 'miniupnpd-nftables',
   ddns: 'ddns-scripts',
   wireguard: 'wireguard-tools',
+  amneziawg: 'amneziawg-tools',
   schedule: 'wifischedule',
   steering: 'usteer',
   speedtest: 'librespeed-cli',
