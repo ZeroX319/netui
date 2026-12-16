@@ -490,6 +490,13 @@ describe('VPN client config', () => {
     expect(gone.network).toEqual(c.network);
     expect(gone.firewall).toEqual(c.firewall);
     expect(gone.dhcp).toEqual(c.dhcp);
+
+    // Content Filtering's rule for this way out goes with it; the one for the WAN stays.
+    const rule = (dest: string) => ({ '.type': 'rule', '.anonymous': true, '.index': 999, name: 'netui: filter lan', src: 'lan', dest, target: 'REJECT' });
+    const filtered = { ...s, firewall: { ...s.firewall, fw: { ...rule('wan'), '.name': 'fw' }, fv: { ...rule('vpnclient'), '.name': 'fv' } } } as typeof s;
+    const after = staged(filtered, deleteClientOps(filtered));
+    expect(after.firewall.fv).toBeUndefined();
+    expect(after.firewall.fw).toBeDefined();
   });
 
   it('reads the live handshake', () => {

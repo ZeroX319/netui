@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'preact/hooks';
-import { useClockStatus, useUci } from '../api/queries';
+import { useClockStatus, useInterfaces, useUci } from '../api/queries';
 import { useRootPassword } from '../api/users';
 import { getSession } from '../api/ubus';
 import { runChecks, type Check } from './health';
@@ -24,6 +24,9 @@ function readIgnored(): string[] {
 export function useHealthChecks() {
   const admin = !getSession()?.readOnly;
   const firewall = useUci('firewall');
+  const network = useUci('network');
+  // Settings change rarely: no live polling for this page.
+  const ifaces = useInterfaces(false);
   const wireless = useUci('wireless');
   const system = useUci('system');
   const upnpd = useUci('upnpd');
@@ -34,18 +37,22 @@ export function useHealthChecks() {
 
   const all = useMemo<Check[] | undefined>(
     () =>
-      firewall.data &&
-      runChecks({
-        firewall: firewall.data,
-        wireless: wireless.data,
-        system: system.data,
-        upnpd: upnpd.data,
-        sqm: sqm.data,
-        rootPassword: admin ? root.data : undefined,
-        protocol: location.protocol,
-        timeServices: clock.data?.running,
-      }),
-    [firewall.data, wireless.data, system.data, upnpd.data, sqm.data, root.data, admin, clock.data],
+      // Until the network config loads, a VPN server's zone may count as the internet.
+      !firewall.data || network.isLoading
+        ? undefined
+        : runChecks({
+            firewall: firewall.data,
+            network: network.data,
+            ifaces: ifaces.data,
+            wireless: wireless.data,
+            system: system.data,
+            upnpd: upnpd.data,
+            sqm: sqm.data,
+            rootPassword: admin ? root.data : undefined,
+            protocol: location.protocol,
+            timeServices: clock.data?.running,
+          }),
+    [firewall.data, network.data, network.isLoading, ifaces.data, wireless.data, system.data, upnpd.data, sqm.data, root.data, admin, clock.data],
   );
 
   const checks = useMemo(

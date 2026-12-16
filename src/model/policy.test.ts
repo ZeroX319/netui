@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { UciGet } from '../api/types';
+import type { UciConfig, UciGet, UciSection } from '../api/types';
 import { fixtures, wrxFixtures } from '../../test/fixtures';
 import { stageOn, FakeRouter } from '../../test/fakeRouter';
 import wrxPlainFirewall from '../../test/fixtures/ubus/dl-wrx36/plain/uci.get.firewall.json';
@@ -158,6 +158,17 @@ describe('router access', () => {
     expect(pingOps(fw, false)).toEqual([{ op: 'set', config: 'firewall', section: 'cfg0692bd', values: { enabled: '0' } }]);
     fw.cfg0692bd!.enabled = '0';
     expect(pingOps(fw, true)).toEqual([{ op: 'unset', config: 'firewall', section: 'cfg0692bd', options: ['enabled'] }]);
+  });
+
+  it('toggles the ping rule of the WAN, not one of a VPN server zone ahead of it', () => {
+    const sec = (name: string, type: string, v: Record<string, string | string[]>) => ({ '.name': name, '.type': type, '.anonymous': false, '.index': 900, ...v }) as UciSection;
+    const fw: UciConfig = { srv: sec('srv', 'zone', { name: 'wgs', network: ['wg0'], input: 'ACCEPT', masq: '1' }), srvping: sec('srvping', 'rule', { name: 'wg ping', src: 'wgs', proto: 'icmp', icmp_type: 'echo-request', target: 'ACCEPT' }), ...plain() };
+    (fw.srv as { '.index': number })['.index'] = -2;
+    (fw.srvping as { '.index': number })['.index'] = -1;
+    fw.cfg0692bd!.enabled = '0';
+    const network = { wg0: sec('wg0', 'interface', { proto: 'wireguard', listen_port: '51820' }), p: sec('p', 'wireguard_wg0', { allowed_ips: ['10.6.0.2/32'] }) };
+    expect(pingRule(fw, network)).toMatchObject({ section: 'cfg0692bd', enabled: false });
+    expect(pingOps(fw, true, network)).toEqual([{ op: 'unset', config: 'firewall', section: 'cfg0692bd', options: ['enabled'] }]);
   });
 
   it('recreates a deleted ping rule', () => {

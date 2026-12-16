@@ -7,7 +7,8 @@ import { useApply } from '../../api/useApply';
 import { gatewayVlans, hasVlans } from '../../model/apPorts';
 import { vlanLabel } from '../../components/vlanStyle';
 import type { DeviceBackup, DeviceCredentials, ManagedDevice, SyncOutcome } from '../../api/types';
-import { apAddressKind, reserveApOps } from '../../model/devices';
+import { apAddressKind, olderAgents, reserveApOps } from '../../model/devices';
+import { NETUI_VERSION } from '../../api/update';
 import { displayName } from '../../model/clients';
 import { useClients, useSwitch } from '../../model/hooks';
 import { Link } from 'wouter-preact';
@@ -23,6 +24,7 @@ import { FirmwarePanel } from '../../components/FirmwarePanel';
 import { lazy, Suspense } from 'preact/compat';
 
 const AddonsList = lazy(() => import('../../components/AddonsList').then((m) => ({ default: m.AddonsList })));
+const AgentUpdates = lazy(() => import('./AgentUpdates').then((m) => ({ default: m.AgentUpdates })));
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -296,6 +298,13 @@ export function DeviceDrawer({ device, onClose }: { device: ManagedDevice; onClo
         {monitor && (
           <div class="mt-4">
             <Banner role="status">Monitored only: this router shows its state and changes nothing on it.</Banner>
+          </div>
+        )}
+        {olderAgents([device], NETUI_VERSION).length > 0 && (
+          <div class="mt-4">
+            <Suspense fallback={null}>
+              <AgentUpdates devices={[device]} />
+            </Suspense>
           </div>
         )}
         {device.verified === false && device.online && (

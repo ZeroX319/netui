@@ -204,7 +204,7 @@ export class DemoRouter {
   ];
   private aps: Ap[];
   private pending: PendingDevice[] = [
-    { ip: '192.168.1.3', mac: '02:5e:00:53:30:00', hostname: 'OpenWrt', model: AP_BOARD.model, release: 'OpenWrt 25.12.6 r33311-981c978eff', agent: '0.3.0', adopted: false },
+    { ip: '192.168.1.3', mac: '02:5e:00:53:30:00', hostname: 'OpenWrt', model: AP_BOARD.model, release: 'OpenWrt 25.12.6 r33311-981c978eff', agent: `${__NETUI_VERSION__}-r1`, adopted: false },
   ];
   private gw: Node = {
     installed: this.installed,
@@ -247,7 +247,7 @@ export class DemoRouter {
           online: true,
           hostname: 'office-ap',
           release: `OpenWrt ${BOARD.version} ${BOARD.revision}`,
-          agent: '0.3.0',
+          agent: `${__NETUI_VERSION__}-r1`,
           adopted_at: Math.floor(this.boot - 86400 * 9),
         },
         uci: new UciStore({ wireless: apWireless(), network: apNetwork(true) }, () => true),
@@ -1344,7 +1344,7 @@ export class DemoRouter {
       'netui.devices.forget': (a) => {
         const ap = this.aps.find((d) => d.device.mac === str(a.mac));
         this.aps = this.aps.filter((d) => d !== ap);
-        if (ap) this.pending.push({ ip: ap.device.ip ?? '192.168.1.2', mac: ap.device.mac, hostname: 'OpenWrt', model: ap.device.model, release: ap.device.release, agent: ap.device.agent, adopted: false });
+        if (ap) this.pending.push({ ip: ap.device.ip ?? '192.168.1.2', mac: ap.device.mac, hostname: 'OpenWrt', model: ap.device.model, release: ap.device.release, agent: ap.device.agent ?? undefined, adopted: false });
         return {};
       },
       'netui.devices.rename': (a) => {

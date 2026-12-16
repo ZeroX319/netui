@@ -40,7 +40,10 @@ describe('ad blocking', () => {
   it('turns force DNS off when a network has content filtering', () => {
     const c = cfg();
     const ops = adblockOps({ ...adblockDraft(readAdblock(c)), enabled: true }, c, true);
-    expect(ops[0]).toMatchObject({ values: { force_dns: '0' } });
+    expect(ops[0]).toMatchObject({ values: { force_dns: '0', netui_force_dns: '1' } });
+    // Already off (by someone else): left alone, no mark.
+    c.config!.force_dns = '0';
+    expect(JSON.stringify(adblockOps({ ...adblockDraft(readAdblock(c)), enabled: true }, c, true))).not.toContain('netui_force_dns');
   });
 
   it('rejects bad domains and an empty selection', () => {

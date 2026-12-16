@@ -1,7 +1,8 @@
 import { useMemo } from 'preact/hooks';
 import type { UciConfig } from '../../api/types';
+import { useUci } from '../../api/queries';
 import { useApply } from '../../api/useApply';
-import { filterOps, normalizeFilters, RESOLVERS, type FilterLevel, type NetworkFilter } from '../../model/contentFilter';
+import { filterOps, forceDnsOnly, normalizeFilters, RESOLVERS, type FilterLevel, type NetworkFilter } from '../../model/contentFilter';
 import { networkLabel, type Subnet } from '../../model/network';
 import { Button, Card, Dot, Empty } from '../../components/ui';
 import { PLAN } from './shared';
@@ -18,19 +19,27 @@ export function ContentFilterTab({
   dhcp,
   fw,
   subnets,
+  network,
 }: {
   networks: string[];
   dhcp: UciConfig;
   fw: UciConfig;
   subnets: Subnet[];
+  /** The network config: which zones are ways out to the internet. */
+  network?: UciConfig;
 }) {
   const apply = useApply();
-  const filters = useMemo(() => normalizeFilters(networks, dhcp, fw), [networks, dhcp, fw]);
+  // Ad blocking and DNS over HTTPS can send a network's DNS to the router, past the filter.
+  const adblock = useUci('adblock-fast').data;
+  const doh = useUci('https-dns-proxy').data;
+  const forcers = useMemo(() => ({ adblock, doh }), [adblock, doh]);
+  const filters = useMemo(() => normalizeFilters(networks, dhcp, fw, network, forcers), [networks, dhcp, fw, network, forcers]);
   // With "force all devices to use the router's DNS" on (Routing & DNS), the
   // zone's redirects are switched with the filter; that model loads with the page.
   const change = async (f: NetworkFilter, level: FilterLevel) => {
     const { filterForceDnsOps } = await import('../../model/forceDns');
-    void apply.start([...filterOps(f, level, { dhcp, fw, subnets }), ...filterForceDnsOps(fw, f.network, level !== 'none')], PLAN);
+    const ops = [...filterOps(f, level, { dhcp, fw, subnets, network, forcers }), ...filterForceDnsOps(fw, f.network, level !== 'none')];
+    void apply.start(ops, { ...PLAN, quiet: forceDnsOnly(ops) });
   };
 
   return (
@@ -88,8 +97,13 @@ export function ContentFilterTab({
                         {f.blocker && f.level === 'none' ? (
                           <span class="text-xs text-muted">{f.blocker}</span>
                         ) : f.incomplete ? (
-                          <span class="inline-flex items-center gap-2 text-warn">
+                          <span class="inline-flex flex-wrap items-center gap-2 text-warn">
                             <Dot tone="warn" /> Partly applied
+                            {f.bypass.length > 0 && (
+                              <span class="text-xs text-muted">
+                                {f.bypass.join(' and ').replace(/^./, (c) => c.toUpperCase())} {f.bypass.length > 1 ? 'send' : 'sends'} its DNS to the router, which answers without the filter.
+                              </span>
+                            )}
                             <Button disabled={apply.busy} onClick={() => void change(f, f.level)}>
                               Repair
                             </Button>
@@ -101,6 +115,12 @@ export function ContentFilterTab({
                         ) : (
                           <span class="inline-flex items-center gap-1.5">
                             <Dot tone="ok" /> Cloudflare {RESOLVERS[f.level].v4.join(' / ')}
+                            {f.tunnels.length > 0 && (
+                              <span class="block text-xs text-muted">
+                                Through {f.tunnels.join(' and ')}, the provider may answer DNS itself, without the filter. To keep it there, add{' '}
+                                {RESOLVERS[f.level].v4.join(' and ')} to the VPN’s Skip the VPN list.
+                              </span>
+                            )}
                           </span>
                         )}
                       </td>

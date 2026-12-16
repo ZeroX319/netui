@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { FirmwareControl } from '../api/useFirmware';
 import { PHASE_LABEL } from '../model/firmware';
@@ -21,6 +22,7 @@ export function FirmwarePanel({
   fullscreen,
   mac,
   where,
+  caution,
 }: {
   fw: FirmwareControl;
   what: string;
@@ -28,6 +30,8 @@ export function FirmwarePanel({
   /** An access point (its MAC and name), to install the update tool there. */
   mac?: string;
   where?: string;
+  /** Shown before the update is confirmed: something to do first. */
+  caution?: ComponentChildren;
 }) {
   const [confirm, setConfirm] = useState<string | null>(null);
   const v = fw.view;
@@ -163,6 +167,7 @@ export function FirmwarePanel({
               {fullscreen ? 'every device loses its connection until it is back.' : 'its WiFi clients move to another access point or wait.'}
             </p>
             <p>Settings and netui are kept.{fullscreen && ' You will need to sign in again afterwards.'}</p>
+            {caution}
             {major && (
               <Banner tone="warn" role="status">
                 This is a major upgrade. Read the{' '}

@@ -159,10 +159,10 @@ function CellDialog({
   );
 }
 
-function RouterAccess({ fw }: { fw: UciConfig }) {
+function RouterAccess({ fw, network }: { fw: UciConfig; network?: UciConfig }) {
   const apply = useApply();
-  const ping = pingRule(fw);
-  const others = wanInputRules(fw).filter((r) => r.section !== ping?.section);
+  const ping = pingRule(fw, network);
+  const others = wanInputRules(fw, network).filter((r) => r.section !== ping?.section);
   return (
     <Card title="Router Access from the Internet">
       <ToggleRow
@@ -170,7 +170,7 @@ function RouterAccess({ fw }: { fw: UciConfig }) {
         hint="IPv4 only. IPv6 ping stays on: IPv6 needs ICMPv6."
         checked={!!ping?.enabled}
         disabled={apply.busy}
-        onChange={(on) => void apply.start(pingOps(fw, on), PLAN)}
+        onChange={(on) => void apply.start(pingOps(fw, on, network), PLAN)}
       />
       <h3 class="pt-3 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">Other Rules Opening the Router to the Internet</h3>
       {others.length === 0 ? (
@@ -201,8 +201,8 @@ function RouterAccess({ fw }: { fw: UciConfig }) {
   );
 }
 
-export function PolicyTab({ fw, uiZone }: { fw: UciConfig; uiZone?: string }) {
-  const m = useMemo(() => policyMatrix(fw, uiZone), [fw, uiZone]);
+export function PolicyTab({ fw, uiZone, network }: { fw: UciConfig; uiZone?: string; network?: UciConfig }) {
+  const m = useMemo(() => policyMatrix(fw, uiZone, network), [fw, uiZone, network]);
   const [sel, setSel] = useState<PolicyCell | null>(null);
   const zones = m.sources;
 
@@ -260,7 +260,7 @@ export function PolicyTab({ fw, uiZone }: { fw: UciConfig; uiZone?: string }) {
           </table>
         </div>
       </Card>
-      <RouterAccess fw={fw} />
+      <RouterAccess fw={fw} network={network} />
       {sel && <CellDialog c={sel} zones={zones} fw={fw} uiKnown={uiZone !== undefined} onClose={() => setSel(null)} />}
     </div>
   );

@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'preact/compat';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { useLocation, useParams } from 'wouter-preact';
 import { useQueryClient } from '@tanstack/react-query';
@@ -16,7 +17,8 @@ import {
   useWifiState,
 } from '../../api/queries';
 import type { ManagedDevice, PendingDevice } from '../../api/types';
-import { firmwareVersion, sortDevices } from '../../model/devices';
+import { NETUI_VERSION } from '../../api/update';
+import { firmwareVersion, olderAgents, sortDevices } from '../../model/devices';
 import { uplinkLabel, uplinkOf } from '../../model/mesh';
 import { lanUplink, networkLabel, wanNetworks } from '../../model/network';
 import { formatDuration } from '../../lib/format';
@@ -25,6 +27,9 @@ import { IconAccessPoint, IconRouter } from '../../components/icons';
 import { Banner, Button, Card, Dot, Empty, LoadError, Page, Pill, Spinner } from '../../components/ui';
 import { AdoptModal } from './AdoptModal';
 import { DeviceDrawer } from './DeviceDrawer';
+
+// Loaded only when an access point's netui-agent is older than this netui.
+const AgentUpdates = lazy(() => import('./AgentUpdates').then((m) => ({ default: m.AgentUpdates })));
 
 function GatewayRow() {
   const [, navigate] = useLocation();
@@ -211,6 +216,11 @@ export function DevicesPage() {
           <Banner tone="ok" role="status" actions={<Button onClick={() => setFreshNote(null)}>Dismiss</Button>}>
             {freshNote}
           </Banner>
+        )}
+        {olderAgents(devices, NETUI_VERSION).length > 0 && (
+          <Suspense fallback={null}>
+            <AgentUpdates devices={devices} />
+          </Suspense>
         )}
         <Card flush>
           <div class="overflow-x-auto">

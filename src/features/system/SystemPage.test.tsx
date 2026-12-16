@@ -11,6 +11,7 @@ import { applyReviewed } from '../../../test/applyFlow';
 import uciSystem from '../../../test/fixtures/ubus/dl-wrx36/plain/uci.get.system.json';
 import { rebootDeps } from './reboot';
 import { seedNoRootPassword } from '../../../test/fakeReads/users';
+import { recorded as recordedAp, seedDevices } from '../../../test/fakeReads/devices';
 import fwRecorded from '../../../test/fixtures/ubus/dl-wrx36/plain/system.validate_firmware_image.json';
 import unixtime from '../../../test/fixtures/ubus/bench-v2/gateway.luci.getUnixtime.json';
 
@@ -71,6 +72,16 @@ describe('System', () => {
     expect(await screen.findByText('Kernel')).toBeTruthy();
     // Backup and a manual upgrade are netui's own now, not a LuCI link.
     expect(screen.queryByRole('link', { name: /manual upgrade/ })).toBeNull();
+  });
+});
+
+describe('firmware file with an older netui-agent on an access point', () => {
+  it('says to update the access point first', async () => {
+    seedDevices(router, { managed: [recordedAp.device] });
+    renderApp('#/settings/system');
+    fireEvent.click(await screen.findByRole('button', { name: 'Install It by Hand' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Install a Firmware File' });
+    expect(await within(dialog).findByText(/Office AP runs a netui-agent older than 0\.7\.0/)).toBeTruthy();
   });
 });
 

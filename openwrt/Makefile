@@ -14,7 +14,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=netui
 # CI passes the release tag without its "v" (scripts/build-package.sh).
-NETUI_VERSION ?= 0.6.1
+NETUI_VERSION ?= 0.7.0
 PKG_VERSION:=$(NETUI_VERSION)
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
@@ -70,7 +70,7 @@ define Package/netui/install
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/ucode
 	$(INSTALL_DATA) ./files/usr/share/rpcd/ucode/netui-devices ./files/usr/share/rpcd/ucode/netui-firmware ./files/usr/share/rpcd/ucode/netui-speedtest ./files/usr/share/rpcd/ucode/netui-ssh ./files/usr/share/rpcd/ucode/netui-services ./files/usr/share/rpcd/ucode/netui-users ./files/usr/share/rpcd/ucode/netui-packages ./files/usr/share/rpcd/ucode/netui-tailscale ./files/usr/share/rpcd/ucode/netui-history ./files/usr/share/rpcd/ucode/netui-config ./files/usr/share/rpcd/ucode/netui-traffic $(1)/usr/share/rpcd/ucode/
 	$(INSTALL_DIR) $(1)/usr/share/netui
-	$(INSTALL_DATA) ./files/usr/share/netui/limits.sh $(1)/usr/share/netui/
+	$(INSTALL_DATA) ./files/usr/share/netui/limits.sh ./files/usr/share/netui/update-agent.sh $(1)/usr/share/netui/
 	$(INSTALL_DIR) $(1)/usr/share/ucode/netui
 	$(INSTALL_DATA) ./files/usr/share/ucode/netui/crypt.uc ./files/usr/share/ucode/netui/conntrack.uc ./files/usr/share/ucode/netui/bridge.uc ./files/usr/share/ucode/netui/tailscale.uc $(1)/usr/share/ucode/netui/
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d

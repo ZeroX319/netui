@@ -47,8 +47,9 @@ export interface ForceDns {
   missing: string[];
 }
 
-function localZones(fw: UciConfig): Zone[] {
-  return zoneList(fw).filter((z) => !z.internet && z.section !== 'netui_tailscale_zone' && z.name !== 'tailscale');
+/** `network` (the network config) tells a VPN service's zone from a VPN server's: without it the firewall config alone decides. */
+function localZones(fw: UciConfig, network?: UciConfig): Zone[] {
+  return zoneList(fw, network).filter((z) => !z.internet && z.section !== 'netui_tailscale_zone' && z.name !== 'tailscale');
 }
 
 /** Zones holding a network with Content Filtering. */
@@ -63,9 +64,9 @@ function filteredZones(fw: UciConfig): Set<string> {
 }
 
 /** Zones whose DNS the redirects send to the router (local, no Content Filtering). */
-export function forceDnsZones(fw: UciConfig): string[] {
+export function forceDnsZones(fw: UciConfig, network?: UciConfig): string[] {
   const filtered = filteredZones(fw);
-  return localZones(fw)
+  return localZones(fw, network)
     .filter((z) => !filtered.has(z.name))
     .map((z) => z.name);
 }
@@ -89,8 +90,8 @@ export function filterForceDnsOps(fw: UciConfig, network: string, filtered: bool
     );
 }
 
-export function readForceDns(fw: UciConfig): ForceDns {
-  const zones = forceDnsZones(fw);
+export function readForceDns(fw: UciConfig, network?: UciConfig): ForceDns {
+  const zones = forceDnsZones(fw, network);
   const on = sectionsOfType(fw, 'redirect').some((s) => s['.name'].startsWith(PREFIX));
   return { on, missing: on ? zones.filter((z) => !fw[sectionName(z)]) : [] };
 }
@@ -101,8 +102,8 @@ export interface LocalNet {
 }
 
 /** The live IPv4 and IPv6 subnets (addresses and delegated prefixes) of the local zones' networks. */
-export function localNets(fw: UciConfig, dump: InterfaceDump): LocalNet[] {
-  const networks = new Set(localZones(fw).flatMap((z) => z.networks));
+export function localNets(fw: UciConfig, dump: InterfaceDump, network?: UciConfig): LocalNet[] {
+  const networks = new Set(localZones(fw, network).flatMap((z) => z.networks));
   return dump.interface
     .filter((i) => networks.has(i.interface))
     .flatMap((i) => [...(i['ipv4-address'] ?? []), ...(i['ipv6-address'] ?? []), ...(i['ipv6-prefix-assignment'] ?? [])])
@@ -148,10 +149,10 @@ export function forcedElsewhere(adblock: UciConfig | undefined, doh: UciConfig |
 const defined = (v: Record<string, UciValue | undefined>) => Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined)) as Record<string, UciValue>;
 
 /** Add, update or delete the redirects (and the sets of servers they leave out) to match `on`; nothing when they already do. */
-export function forceDnsOps(fw: UciConfig, on: boolean, skip: { v4: string[]; v6: string[] } = { v4: [], v6: [] }): UciOp[] {
+export function forceDnsOps(fw: UciConfig, on: boolean, skip: { v4: string[]; v6: string[] } = { v4: [], v6: [] }, network?: UciConfig): UciOp[] {
   const want = new Map<string, { type: string; values: Record<string, UciValue | undefined> }>();
   const filtered = filteredZones(fw);
-  const zones = on ? localZones(fw) : [];
+  const zones = on ? localZones(fw, network) : [];
   const set4 = skip.v4.length ? SKIP + '4' : undefined;
   const set6 = skip.v6.length ? SKIP + '6' : undefined;
   for (const z of zones) {

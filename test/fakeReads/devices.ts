@@ -19,6 +19,8 @@ import info2 from '../fixtures/ubus/bench-v2/netui.devices.call.iwinfo.info.phy2
 import assoc5 from '../fixtures/ubus/bench-v2/netui.devices.call.iwinfo.assoclist.phy1-ap0.json';
 import assoc2 from '../fixtures/ubus/bench-v2/netui.devices.call.iwinfo.assoclist.phy2-ap0.json';
 import credentials from '../fixtures/ubus/bench-v2/netui.devices.credentials.json';
+import updateStarted from '../fixtures/ubus/bench-v2/netui.devices.update.json';
+import updateRunning from '../fixtures/ubus/bench-v2/netui.devices.update.running.json';
 import backupJson from '../fixtures/ubus/bench-v2/netui.devices.call.netui.agent.backup.json';
 import backupOldAgent from '../fixtures/ubus/bench-v2/netui.devices.call.netui.agent.backup.old-agent.json';
 import links from '../fixtures/ubus/bench-v2/netui.devices.call.network.device.status.json';
@@ -60,6 +62,11 @@ interface State {
   apBridge?: BridgeHost[];
   /** The AP kept its settings from before adoption (netui-agent 0.4.9+): as recorded, or these; otherwise it is an older agent. */
   backup?: true | DeviceBackup;
+  /**
+   * How netui.devices update ends, one list after it started: the netui-agent
+   * version it installs (default 9.9.9-r1), or why it failed.
+   */
+  agentUpdate?: { version: string } | { error: string };
 }
 
 const states = new WeakMap<FakeRouter, State>();
@@ -114,8 +121,26 @@ export const handle: FakeReadHandler = (object, method, args, router) => {
   const mac = args.mac as string | undefined;
   const known = s.managed.find((d) => d.mac === mac);
   switch (method) {
-    case 'list':
-      return { devices: structuredClone(s.managed) };
+    case 'list': {
+      const out = { devices: structuredClone(s.managed) };
+      // A running update has ended by the next list.
+      for (const d of s.managed) {
+        if (d.update?.state !== 'running') continue;
+        const end = s.agentUpdate ?? { version: '9.9.9-r1' };
+        if ('error' in end) d.update = { state: 'failed', started: d.update.started, error: end.error };
+        else {
+          d.update = { state: 'done', started: d.update.started, from: d.agent ?? undefined, version: end.version };
+          d.agent = end.version;
+        }
+      }
+      return out;
+    }
+    case 'update':
+      if (!known) return { error: 'unknown device' };
+      if (known.monitor) return { error: 'it is monitored only: update netui-agent on the device itself' };
+      if (known.update?.state === 'running') return structuredClone(updateRunning);
+      known.update = { state: 'running', started: 1797421422 };
+      return structuredClone(updateStarted);
     case 'discover':
       return { devices: structuredClone(s.pending) };
     case 'adopt': {

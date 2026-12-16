@@ -109,7 +109,7 @@ export function createNetworkOps(
   if (d.isolation === 'trusted' && lan) {
     ops.push(...diffSection('firewall', lan['.name'], lan, { network: [...list(lan.network), d.name] }));
   } else {
-    ops.push(...isolatedZoneOps(d.name, wanZoneName(firewall)));
+    ops.push(...isolatedZoneOps(d.name, wanZoneName(firewall, network)));
   }
   // Access points on the mesh get the new network through it.
   ops.push(...meshVlanOps(ctx.wireless, MESH_SECTION, withVlan(gatewayVlans(sw), vid, [d.name])));

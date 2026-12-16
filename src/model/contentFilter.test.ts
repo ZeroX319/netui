@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { wrxFixtures } from '../../test/fixtures';
 import { FakeRouter, stageOn } from '../../test/fakeRouter';
 import type { Subnet } from './network';
-import { filterOps, normalizeFilters } from './contentFilter';
-import { filterForceDnsOps, forceDnsOps, readForceDns } from './forceDns';
+import { filterOps, forceDnsOnly, normalizeFilters } from './contentFilter';
+import { filterForceDnsOps, forceDnsOps, forceDnsZones, readForceDns } from './forceDns';
 import { normalizeTrafficRules } from './trafficRules';
 import { policyMatrix } from './policy';
 
@@ -23,8 +23,8 @@ const ctx = (r: FakeRouter) => ({ dhcp: r.current('dhcp')!, fw: r.current('firew
 describe('content filtering', () => {
   it('starts off on the recorded router', () => {
     expect(read(router())).toEqual([
-      { network: 'lan', level: 'none', pool: 'lan', zone: 'lan', rule: undefined, foreignDns: [], incomplete: false },
-      { network: 'iot', level: 'none', pool: 'iot', zone: 'iot', rule: undefined, foreignDns: [], incomplete: false },
+      { network: 'lan', level: 'none', pool: 'lan', zone: 'lan', rule: undefined, rules: [], uncovered: [], bypass: [], tunnels: [], foreignDns: [], incomplete: false },
+      { network: 'iot', level: 'none', pool: 'iot', zone: 'iot', rule: undefined, rules: [], uncovered: [], bypass: [], tunnels: [], foreignDns: [], incomplete: false },
     ]);
   });
 
@@ -107,6 +107,149 @@ describe('content filtering', () => {
     expect(read(r)[0]).toMatchObject({ level: 'none', rule: undefined });
   });
 
+  it('blocks other DNS on every way out, and repairs a filter set before a way out was added', () => {
+    const r = router();
+    stageOn(r, filterOps(read(r)[0]!, 'family', ctx(r)));
+    expect(read(r)[0]).toMatchObject({ level: 'family', incomplete: false, uncovered: [] });
+
+    // A VPN service set up afterwards: DNS leaving through it is not blocked.
+    r.handle('uci', 'add', { config: 'firewall', type: 'zone', name: 'vpn_zone', values: { name: 'vpnclient', network: ['vpnclient'], input: 'REJECT', forward: 'REJECT', masq: '1' } });
+    r.handle('uci', 'add', { config: 'firewall', type: 'forwarding', name: 'lan_vpn', values: { src: 'lan', dest: 'vpnclient' } });
+    const gap = read(r)[0]!;
+    expect(gap).toMatchObject({ level: 'family', incomplete: true, uncovered: ['vpnclient'] });
+
+    // Repair: the same level again adds the missing rule and leaves the first alone.
+    const repair = filterOps(gap, 'family', ctx(r));
+    expect(repair).toEqual([
+      {
+        op: 'add',
+        config: 'firewall',
+        type: 'rule',
+        values: {
+          name: 'netui: filter lan',
+          src: 'lan',
+          dest: 'vpnclient',
+          dest_ip: ['!1.1.1.3', '!1.0.0.3', '!2606:4700:4700::1113', '!2606:4700:4700::1003'],
+          proto: ['tcp', 'udp'],
+          dest_port: ['53', '853'],
+          target: 'REJECT',
+        },
+      },
+    ]);
+    stageOn(r, repair);
+    const whole = read(r)[0]!;
+    expect(whole).toMatchObject({ level: 'family', incomplete: false, uncovered: [] });
+    expect(whole.rules).toHaveLength(2);
+
+    // A rule switched off by hand is a hole too; repairing switches it back on.
+    r.handle('uci', 'set', { config: 'firewall', section: whole.rules[1]!, values: { enabled: '0' } });
+    expect(read(r)[0]).toMatchObject({ incomplete: true, uncovered: ['vpnclient'] });
+    stageOn(r, filterOps(read(r)[0]!, 'family', ctx(r)));
+    expect(read(r)[0]).toMatchObject({ incomplete: false, uncovered: [] });
+
+    // Both levels switch together, and off removes both rules.
+    stageOn(r, filterOps(read(r)[0]!, 'malware', ctx(r)));
+    expect(read(r)[0]).toMatchObject({ level: 'malware', incomplete: false });
+    stageOn(r, filterOps(read(r)[0]!, 'none', ctx(r)));
+    expect(read(r)[0]).toMatchObject({ level: 'none', rules: [], incomplete: false });
+
+    // The way out gone again: its rule goes with the next change.
+    stageOn(r, filterOps(read(r)[0]!, 'family', ctx(r)));
+    r.handle('uci', 'delete', { config: 'firewall', section: 'vpn_zone' });
+    expect(read(r)[0]).toMatchObject({ level: 'family', incomplete: false });
+    stageOn(r, filterOps(read(r)[0]!, 'malware', ctx(r)));
+    expect(read(r)[0]!.rules).toHaveLength(1);
+  });
+
+  it('counts only the ways out the filtered network can use', () => {
+    const r = router();
+    r.handle('uci', 'add', { config: 'firewall', type: 'zone', name: 'vpn_zone', values: { name: 'vpnclient', network: ['vpnclient'], input: 'REJECT', forward: 'REJECT', masq: '1' } });
+    r.handle('uci', 'add', { config: 'firewall', type: 'forwarding', name: 'lan_vpn', values: { src: 'lan', dest: 'vpnclient' } });
+    const [, iot] = read(r);
+    const ops = filterOps(iot!, 'family', ctx(r));
+    expect(ops.flatMap((o) => (o.op === 'add' ? [o.values.dest] : []))).toEqual(['wan']);
+    stageOn(r, ops);
+    expect(read(r)[1]).toMatchObject({ level: 'family', incomplete: false, uncovered: [] });
+    // The LAN does use it: both.
+    expect(filterOps(read(r)[0]!, 'family', ctx(r)).filter((o) => o.op === 'add')).toHaveLength(2);
+  });
+
+  it('turns off a forced DNS that sends a filtered network past the filter, and back on with the last filter', () => {
+    const r = router();
+    const conf = (name: string, v: Record<string, string | string[]>) => ({ config: { '.name': 'config', '.type': name, '.anonymous': false, '.index': 0, ...v } }) as never;
+    // Ad blocking on, forcing DNS for lan (its default when the list is unset).
+    const forcers = { adblock: conf('adblock-fast', { enabled: '1' }) };
+    const withF = () => ({ ...ctx(r), forcers });
+    const before = normalizeFilters(['lan', 'iot'], r.current('dhcp')!, r.current('firewall')!, undefined, forcers);
+    expect(before[0]).toMatchObject({ level: 'none', bypass: [], incomplete: false });
+
+    const on = filterOps(read(r)[0]!, 'family', withF());
+    expect(on).toContainEqual({ op: 'set', config: 'adblock-fast', section: 'config', values: { force_dns: '0', netui_force_dns: '1' } });
+    // The IoT network is not one it forces: nothing there.
+    expect(filterOps(read(r)[1]!, 'family', withF()).some((o) => o.config === 'adblock-fast')).toBe(false);
+
+    // Filter set without it (another tool, or an older netui): partly applied, Repair turns it off.
+    stageOn(r, on.filter((o) => o.config !== 'adblock-fast'));
+    const gap = normalizeFilters(['lan'], r.current('dhcp')!, r.current('firewall')!, undefined, forcers)[0]!;
+    expect(gap).toMatchObject({ level: 'family', bypass: ['ad blocking'], incomplete: true });
+    expect(filterOps(gap, 'family', withF())).toEqual([{ op: 'set', config: 'adblock-fast', section: 'config', values: { force_dns: '0', netui_force_dns: '1' } }]);
+
+    // Turned off by netui: the filter holds; the last filter gone, it comes back.
+    const marked = { adblock: conf('adblock-fast', { enabled: '1', force_dns: '0', netui_force_dns: '1' }) };
+    const held = normalizeFilters(['lan'], r.current('dhcp')!, r.current('firewall')!, undefined, marked)[0]!;
+    expect(held).toMatchObject({ bypass: [], incomplete: false });
+    const off = filterOps(held, 'none', { ...ctx(r), forcers: marked });
+    expect(off).toContainEqual({ op: 'set', config: 'adblock-fast', section: 'config', values: { force_dns: '1' } });
+    expect(off).toContainEqual({ op: 'unset', config: 'adblock-fast', section: 'config', options: ['netui_force_dns'] });
+    // While another network is still filtered it stays off.
+    stageOn(r, filterOps(read(r)[1]!, 'malware', ctx(r)));
+    expect(filterOps(read(r)[0]!, 'none', { ...ctx(r), forcers: marked }).some((o) => o.config === 'adblock-fast')).toBe(false);
+    // Turned off by someone else (no mark): left alone.
+    const theirs = { adblock: conf('adblock-fast', { enabled: '1', force_dns: '0' }) };
+    expect(filterOps(read(r)[1]!, 'none', { ...ctx(r), forcers: theirs }).some((o) => o.config === 'adblock-fast')).toBe(false);
+  });
+
+  it('needs no ad blocking follow-up for a change of its force DNS alone', () => {
+    const set = (values: Record<string, string>) => ({ op: 'set' as const, config: 'adblock-fast' as const, section: 'config', values });
+    expect(forceDnsOnly([set({ force_dns: '0', netui_force_dns: '1' })])).toEqual(['adblock-fast']);
+    expect(forceDnsOnly([set({ force_dns: '1' }), { op: 'unset', config: 'adblock-fast', section: 'config', options: ['netui_force_dns'] }])).toEqual(['adblock-fast']);
+    expect(forceDnsOnly([set({ force_dns: '0', enabled: '1' })])).toEqual([]);
+    expect(forceDnsOnly([{ op: 'set', config: 'dhcp', section: 'lan', values: { dns: ['1.1.1.3'] } }])).toEqual([]);
+  });
+
+  it('counts DNS over HTTPS forcing only while it runs, and only for the networks it lists', () => {
+    const r = router();
+    stageOn(r, filterOps(read(r)[1]!, 'family', ctx(r)));
+    const doh = { config: { '.name': 'config', '.type': 'main', '.anonymous': false, '.index': 0, force_dns_src_interface: 'lan iot' } } as never;
+    const dhcp = r.current('dhcp')!;
+    expect(normalizeFilters(['iot'], dhcp, r.current('firewall')!, undefined, { doh })[0]!.bypass).toEqual([]);
+    const running = structuredClone(dhcp);
+    Object.values(running).find((s) => s['.type'] === 'dnsmasq')!.doh_server = ['127.0.0.1#5053'];
+    expect(normalizeFilters(['iot'], running, r.current('firewall')!, undefined, { doh })[0]!.bypass).toEqual(['DNS over HTTPS']);
+  });
+
+  it('says when lookups leave through a VPN tunnel, unless the filter servers skip it', () => {
+    const r = router();
+    r.handle('uci', 'add', { config: 'firewall', type: 'zone', name: 'vpn_zone', values: { name: 'vpnclient', network: ['vpnclient'], input: 'REJECT', forward: 'REJECT', masq: '1' } });
+    r.handle('uci', 'add', { config: 'firewall', type: 'forwarding', name: 'lan_vpn', values: { src: 'lan', dest: 'vpnclient' } });
+    stageOn(r, filterOps(read(r)[0]!, 'family', ctx(r)));
+    const sec = (name: string, type: string, v: Record<string, string>) => ({ '.name': name, '.type': type, '.anonymous': false, '.index': 900, ...v });
+    const net = { ...r.current('network')!, vpnclient: sec('vpnclient', 'interface', { proto: 'wireguard' }), peer: { ...sec('peer', 'wireguard_vpnclient', {}), allowed_ips: ['0.0.0.0/0'] } } as never;
+    const lan = () => normalizeFilters(['lan', 'iot'], r.current('dhcp')!, r.current('firewall')!, net)[0]!;
+    expect(lan()).toMatchObject({ level: 'family', incomplete: false, tunnels: ['VPN Service'] });
+    // The VPN service switched off: no tunnel.
+    (net as Record<string, Record<string, string>>).vpnclient!.disabled = '1';
+    expect(lan().tunnels).toEqual([]);
+    delete (net as Record<string, Record<string, string>>).vpnclient!.disabled;
+    // Both servers on its skip list: lookups to them go around the tunnel.
+    Object.assign(net, { s0: sec('s0', 'rule', { dest: '1.1.1.3/32', lookup: 'main' }) });
+    expect(lan().tunnels).toEqual(['VPN Service']);
+    Object.assign(net, { s1: sec('s1', 'rule', { dest: '1.0.0.0/24', lookup: 'main' }) });
+    expect(lan().tunnels).toEqual([]);
+    // Without the network config, nothing is claimed.
+    expect(read(r)[0]!.tunnels).toEqual([]);
+  });
+
   it('flags a half-applied filter', () => {
     const r = router();
     r.configs.dhcp!.iot!.dhcp_option = ['6,1.1.1.2,1.0.0.2'];
@@ -160,6 +303,17 @@ describe('content filtering', () => {
     // The last one in the zone: on again.
     stageOn(r, filterOps(read(r)[1]!, 'none', ctx(r)));
     expect(filterForceDnsOps(ctx(r).fw, 'lan', false)).toEqual([{ op: 'unset', config: 'firewall', section: 'netui_dns_lan', options: ['enabled'] }]);
+  });
+
+  it('never sends DNS from a VPN service zone to the router, whatever that zone forwards to', () => {
+    const r = router();
+    r.handle('uci', 'add', { config: 'firewall', type: 'zone', name: 'vpn_zone', values: { name: 'vpn', network: ['wgvpn'], input: 'REJECT', forward: 'REJECT', masq: '1' } });
+    r.handle('uci', 'add', { config: 'firewall', type: 'forwarding', name: 'vpn_wan', values: { src: 'vpn', dest: 'wan' } });
+    const network = { ...r.current('network')!, wgvpn: { '.name': 'wgvpn', '.type': 'interface', '.anonymous': false, '.index': 900, proto: 'wireguard' }, p: { '.name': 'p', '.type': 'wireguard_wgvpn', '.anonymous': true, '.index': 901, allowed_ips: ['0.0.0.0/0'] } } as never;
+    const fw = r.current('firewall')!;
+    expect(forceDnsZones(fw, network)).not.toContain('vpn');
+    const ops = forceDnsOps(fw, true, undefined, network);
+    expect(ops.some((o) => o.op === 'add' && o.values.src === 'vpn')).toBe(false);
   });
 
   it('cannot filter a network without DHCP', () => {

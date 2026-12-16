@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isPrivateRange,
   formatIPv4,
   hostAt,
   hostOffset,
@@ -72,5 +73,19 @@ describe('ipv4Scope', () => {
     expect(ipv4Scope('169.254.1.1')).toBe('private');
     expect(ipv4Scope('81.2.69.160')).toBe('public');
     expect(ipv4Scope('fe80::1')).toBeNull();
+  });
+});
+
+describe('isPrivateRange', () => {
+  it('knows ranges that are never on the internet', () => {
+    for (const r of ['10.14.0.2/32', '10.0.0.0/8', '172.16.5.0/24', '192.168.1.7', '100.64.0.0/10', '169.254.1.1/32', 'fd14::2/128', 'fc00::/7', 'fe80::1/64']) {
+      expect(isPrivateRange(r), r).toBe(true);
+    }
+  });
+
+  it('counts anything wider, public or unreadable as not private', () => {
+    for (const r of ['0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1', '10.0.0.0/7', '192.168.0.0/15', '203.0.113.4/32', '::/0', '2000::/3', 'fc00::/6', '2001:db8::1/128', '10.0.0.0/x', 'vpn.example.net', '', '10.0.0.0/8/0', '10.0.0.0/8.5', '10.0.0.0/0x10', '10.0.0.0/1e1', '10.0.0.0/33', '1fd00::/64', 'fd00:1', 'fd00::1::2', 'fd00::/129']) {
+      expect(isPrivateRange(r), r).toBe(false);
+    }
   });
 });

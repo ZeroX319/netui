@@ -219,4 +219,25 @@ export const SCENARIOS: Scenario[] = [
       ...essentials('iot'),
     ],
   },
+  {
+    // A VPN server's zone set up by hand with masquerading (a bridge stands in
+    // for the tunnel): its devices reach the LAN and go out through the WAN,
+    // and nothing from the internet gets in through it. Two zones leave a
+    // policy out and take the defaults': the tunnel's forward, the cameras'
+    // input (Accept here, so they reach the router).
+    name: 'vpn-server-masq',
+    networks: { lan: ['pc', 'nas'], wg0: ['phone', 'tablet'], cams: ['cam'] },
+    firewall: [
+      ['@defaults', 'defaults', { input: 'ACCEPT', output: 'ACCEPT', forward: 'REJECT' }],
+      zone('lan', ['lan'], 'ACCEPT', 'ACCEPT'),
+      wan(),
+      ['z_wireguard', 'zone', { name: 'wireguard', network: ['wg0'], input: 'ACCEPT', output: 'ACCEPT', masq: '1' }],
+      ['z_cams', 'zone', { name: 'cams', network: ['cams'], output: 'ACCEPT', forward: 'REJECT' }],
+      fwd('lan', 'wan'),
+      fwd('wireguard', 'lan'),
+      fwd('wireguard', 'wan'),
+      fwd('lan', 'wireguard'),
+      fwd('lan', 'cams'),
+    ],
+  },
 ];

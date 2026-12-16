@@ -153,16 +153,22 @@ export function dohDhcpCleanOps(dhcp: UciConfig, cfg: UciConfig): UciOp[] {
  * instances (a new provider replaces them with one; the package ships two)
  * and cleans up first. Empty when only a start or stop is needed.
  */
-export function dohOps(d: DohDraft, before: Doh, cfg: UciConfig, dhcp: UciConfig): UciOp[] {
+export function dohOps(d: DohDraft, before: Doh, cfg: UciConfig, dhcp: UciConfig, filtered = false): UciOp[] {
   if (!d.enabled) return before.active ? dohDhcpCleanOps(dhcp, cfg) : [];
   const ops: UciOp[] = [];
+  // A network with Content Filtering: forcing DNS to the router would answer its
+  // lookups without the filter (model/contentFilter.ts), so it is turned off then.
+  const off: UciOp[] =
+    filtered && cfg.config && str(cfg.config.force_dns) !== '0'
+      ? [{ op: 'set', config: 'https-dns-proxy', section: 'config', values: { force_dns: '0', netui_force_dns: '1' } }]
+      : [];
   if (urlOf(d) !== urlOf(dohDraft(before))) {
     for (const s of sectionsOfType(cfg, 'https-dns-proxy')) ops.push({ op: 'delete', config: 'https-dns-proxy', section: s['.name'] });
     const p = DOH_PROVIDERS.find((x) => x.id === d.provider);
     const values: Record<string, UciValue> = { resolver_url: urlOf(d), bootstrap_dns: p?.bootstrap ?? CUSTOM_BOOTSTRAP, listen_port: PORT };
     ops.push({ op: 'add', config: 'https-dns-proxy', type: 'https-dns-proxy', values });
   }
-  return ops.length || !before.active ? [...ops, ...dohDhcpCleanOps(dhcp, cfg)] : [];
+  return ops.length || !before.active ? [...ops, ...off, ...dohDhcpCleanOps(dhcp, cfg)] : off;
 }
 
 /** Whether the service must be started (true) or stopped (false) after the apply. */

@@ -57,10 +57,10 @@ function verdictOf(policy: string | undefined): Verdict {
   return p !== '' && 'ACCEPT'.startsWith(p) ? 'allow' : 'block';
 }
 
-export function zoneList(fw: UciConfig): Zone[] {
+export function zoneList(fw: UciConfig, network?: UciConfig): Zone[] {
   return sectionsOfType(fw, 'zone').map((z) => {
     const name = str(z.name) ?? z['.name'];
-    return { name, section: z['.name'], networks: list(z.network), internet: isUplinkZone(z) };
+    return { name, section: z['.name'], networks: list(z.network), internet: isUplinkZone(z, fw, network) };
   });
 }
 
@@ -69,9 +69,10 @@ export function zoneOfNetwork(fw: UciConfig, network: string): Zone | undefined 
   return zoneList(fw).find((z) => z.networks.includes(network));
 }
 
-/** Name of the uplink zone fw4 rules should target for "the internet". */
-export function internetZone(fw: UciConfig): string {
-  return zoneList(fw).find((z) => z.internet)?.name ?? 'wan';
+/** Name of the uplink zone fw4 rules should target for "the internet": the one called wan, else the first. */
+export function internetZone(fw: UciConfig, network?: UciConfig): string {
+  const inet = zoneList(fw, network).filter((z) => z.internet);
+  return (inet.find((z) => z.name === 'wan' && z.networks.length) ?? inet[0])?.name ?? 'wan';
 }
 
 function defaults(fw: UciConfig): UciSection | undefined {
@@ -111,8 +112,8 @@ function pairRules(fw: UciConfig): Map<string, PairRule[]> {
  * when known; blocking its access to the router is refused outright since
  * netui could not confirm the change.
  */
-export function policyMatrix(fw: UciConfig, uiZone?: string): PolicyMatrix {
-  const zs = zoneList(fw);
+export function policyMatrix(fw: UciConfig, uiZone?: string, network?: UciConfig): PolicyMatrix {
+  const zs = zoneList(fw, network);
   const local = zs.filter((z) => !z.internet);
   const inet = zs.filter((z) => z.internet);
   const byName = new Map(zs.map((z) => [z.name, z]));
@@ -216,8 +217,8 @@ export interface WanInputRule {
 }
 
 /** Input rules from the internet zone(s): Allow-Ping, Allow-DHCP-Renew, ... */
-export function wanInputRules(fw: UciConfig): WanInputRule[] {
-  const inet = new Set(zoneList(fw).filter((z) => z.internet).map((z) => z.name));
+export function wanInputRules(fw: UciConfig, network?: UciConfig): WanInputRule[] {
+  const inet = new Set(zoneList(fw, network).filter((z) => z.internet).map((z) => z.name));
   return sectionsOfType(fw, 'rule')
     .filter((s) => inet.has(str(s.src) ?? '') && !s.dest)
     .map((s) => ({
@@ -231,8 +232,8 @@ export function wanInputRules(fw: UciConfig): WanInputRule[] {
 }
 
 /** The stock IPv4 echo-request rule (fw4 calls it Allow-Ping). */
-export function pingRule(fw: UciConfig): WanInputRule | undefined {
-  const inet = new Set(zoneList(fw).filter((z) => z.internet).map((z) => z.name));
+export function pingRule(fw: UciConfig, network?: UciConfig): WanInputRule | undefined {
+  const inet = new Set(zoneList(fw, network).filter((z) => z.internet).map((z) => z.name));
   const s = sectionsOfType(fw, 'rule').find(
     (s) =>
       inet.has(str(s.src) ?? '') &&
@@ -242,11 +243,11 @@ export function pingRule(fw: UciConfig): WanInputRule | undefined {
       list(s.icmp_type).includes('echo-request') &&
       str(s.family) !== 'ipv6',
   );
-  return s && wanInputRules(fw).find((r) => r.section === s['.name']);
+  return s && wanInputRules(fw, network).find((r) => r.section === s['.name']);
 }
 
-export function pingOps(fw: UciConfig, on: boolean): UciOp[] {
-  const r = pingRule(fw);
+export function pingOps(fw: UciConfig, on: boolean, network?: UciConfig): UciOp[] {
+  const r = pingRule(fw, network);
   if (r) {
     if (r.enabled === on) return [];
     return on
@@ -259,7 +260,7 @@ export function pingOps(fw: UciConfig, on: boolean): UciOp[] {
       op: 'add',
       config: 'firewall',
       type: 'rule',
-      values: { name: 'Allow-Ping', src: internetZone(fw), proto: 'icmp', icmp_type: 'echo-request', family: 'ipv4', target: 'ACCEPT' },
+      values: { name: 'Allow-Ping', src: internetZone(fw, network), proto: 'icmp', icmp_type: 'echo-request', family: 'ipv4', target: 'ACCEPT' },
     },
   ];
 }

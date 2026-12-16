@@ -5,6 +5,7 @@ import {
   hostOffset,
   inSubnet,
   isIPv4,
+  isPrivateRange,
   netmaskToPrefix,
   networkAddress,
   parseCidr,
@@ -90,14 +91,33 @@ export function uplinkOnline(uplink: Uplink | undefined, devices?: DeviceStatusM
 }
 
 /**
- * A zone that leads to the internet: named wan, or masquerading. Tailscale's
- * zone masquerades too (LAN devices reach tailnet peers as the router) but is
- * a private network of the user's own devices, not the internet. So does a
- * LAN zone someone turned masquerading on for (to reach devices on another
- * subnet that have no route back, a modem's say): the zone holding the LAN
- * is never the internet, or the LAN would vanish from every page.
+ * A zone that leads to the internet: named wan, or masquerading. Masquerading
+ * alone is a weak sign, so these masquerading zones are not the internet:
+ * - Tailscale's (LAN devices reach tailnet peers as the router): a private
+ *   network of the user's own devices.
+ * - The zone holding the LAN (masquerading turned on to reach devices on
+ *   another subnet that have no route back, a modem's say), or the LAN would
+ *   vanish from every page.
+ * - WireGuard tunnels whose peers are only allowed private addresses (a VPN
+ *   server's): WireGuard drops anything from an address a peer may not use,
+ *   so nothing from the internet arrives there.
+ * - A zone whose devices go out through another uplink (a forwarding to it),
+ *   a guest zone say. That is the weakest sign: a tunnel that takes internet
+ *   addresses, or a network that gets its address from upstream, stays an
+ *   uplink whatever it forwards to.
+ * The network config makes the difference between a VPN server and a VPN
+ * service: pass it wherever it is at hand.
  */
-export function isUplinkZone(z: UciSection): boolean {
+export function isUplinkZone(z: UciSection, fw: UciConfig, network?: UciConfig): boolean {
+  // A zone switched off does not exist for the firewall.
+  if (!bool(z.enabled, true)) return false;
+  if (str(z.name) === 'wan') return true;
+  if (!maybeUplink(z)) return false;
+  const reach = reachOf(z, network);
+  return reach ? reach === 'internet' : !goesOut(z, fw);
+}
+
+function maybeUplink(z: UciSection): boolean {
   const name = str(z.name);
   if (name === 'wan') return true;
   if (z['.name'] === 'netui_tailscale_zone' || name === 'tailscale') return false;
@@ -105,20 +125,59 @@ export function isUplinkZone(z: UciSection): boolean {
   return bool(z.masq, false);
 }
 
+/** Protocols that take their address from whoever is upstream. */
+const UPSTREAM_PROTO = /^(dhcp|dhcpv6|ppp|pppoe|pppoa|3g|qmi|ncm|mbim|modemmanager|wwan)$/;
+
+/** What the zone's networks say about it, where they say anything. */
+function reachOf(z: UciSection, network: UciConfig | undefined): 'internet' | 'private' | undefined {
+  const nets = list(z.network);
+  if (!network || !nets.length) return undefined;
+  let tunnels = 0;
+  for (const n of nets) {
+    const iface = network[n];
+    const proto = str(iface?.proto) ?? '';
+    if (proto === 'wireguard') {
+      tunnels++;
+      const peers = sectionsOfType(network, `wireguard_${n}`).filter((p) => !bool(p.disabled, false));
+      // Also as one string with commas, as some guides write it.
+      if (peers.some((p) => list(p.allowed_ips).flatMap((a) => a.split(/[\s,]+/)).filter(Boolean).some((a) => !isPrivateRange(a)))) return 'internet';
+    } else if (UPSTREAM_PROTO.test(proto) || (proto === 'static' && (str(iface?.gateway) || str(iface?.ip6gw)))) {
+      return 'internet';
+    }
+  }
+  // Devices or subnets the zone also matches could be anything.
+  return tunnels === nets.length && z.device === undefined && z.subnet === undefined ? 'private' : undefined;
+}
+
+/** The zone forwards to another zone that may be the internet (and not back): its own devices reach the internet through it. */
+function goesOut(z: UciSection, fw: UciConfig): boolean {
+  const name = str(z.name);
+  if (!name) return false;
+  const zones = sectionsOfType(fw, 'zone');
+  const forwardings = sectionsOfType(fw, 'forwarding').filter((f) => bool(f.enabled, true));
+  return forwardings.some((f) => {
+    const dest = str(f.dest);
+    if (str(f.src) !== name || dest === name) return false;
+    if (!zones.some((d) => str(d.name) === dest && bool(d.enabled, true) && maybeUplink(d))) return false;
+    // Two uplinks that forward to each other are both still uplinks.
+    return !forwardings.some((b) => str(b.src) === dest && str(b.dest) === name);
+  });
+}
+
 /** Interfaces in the firewall's wan zone, or just "wan"/"wan6" without a firewall config. */
-export function wanNetworks(firewall: UciConfig | undefined): Set<string> {
+export function wanNetworks(firewall: UciConfig | undefined, network?: UciConfig): Set<string> {
   const out = new Set<string>();
   for (const z of firewall ? sectionsOfType(firewall, 'zone') : []) {
-    if (isUplinkZone(z)) for (const n of list(z.network)) out.add(n);
+    if (isUplinkZone(z, firewall!, network)) for (const n of list(z.network)) out.add(n);
   }
   if (out.size === 0) ['wan', 'wan6'].forEach((n) => out.add(n));
   return out;
 }
 
-/** The firewall zone the WAN networks are in. */
-export function wanZoneName(fw: UciConfig): string {
-  const wan = wanNetworks(fw);
-  const z = sectionsOfType(fw, 'zone').find((z) => list(z.network).some((n) => wan.has(n)));
+/** The firewall zone new rules "from the internet" should name: the one called wan, else the first uplink zone. */
+export function wanZoneName(fw: UciConfig, network?: UciConfig): string {
+  const zones = sectionsOfType(fw, 'zone').filter((z) => list(z.network).length && isUplinkZone(z, fw, network));
+  const z = zones.find((z) => str(z.name) === 'wan') ?? zones[0];
   return (z && str(z.name)) ?? 'wan';
 }
 
@@ -194,7 +253,7 @@ export function normalizeNetworks(
   firewall: UciConfig | undefined,
   dump: InterfaceDump | undefined,
 ): Network[] {
-  const wan = wanNetworks(firewall);
+  const wan = wanNetworks(firewall, network);
   const pools = dhcp ? sectionsOfType(dhcp, 'dhcp') : [];
   return sectionsOfType(network, 'interface')
     // VPN tunnels are managed on the VPN page.

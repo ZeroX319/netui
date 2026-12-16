@@ -44,6 +44,9 @@ export function useAccessContext(base: { fw: UciConfig; subnets: Subnet[]; clien
   const system = useUci('system').data;
   const upnpd = useUci('upnpd').data;
   const opennds = useUci('opennds').data;
+  const adblock = useUci('adblock-fast').data;
+  const doh = useUci('https-dns-proxy').data;
+  const forcers = useMemo(() => ({ adblock, doh }), [adblock, doh]);
   const upnp = upnpd ? normalizeUpnp(upnpd) : undefined;
   const mappings = useUpnpStatus(!!upnp?.enabled).data;
   const tunnel = normalizeTunnel(useTunnel(60_000).data);
@@ -90,8 +93,8 @@ export function useAccessContext(base: { fw: UciConfig; subnets: Subnet[]; clien
   }, [fw, zone, minute, upnpd, mappings, tunnel?.state, opennds, network]);
 
   const ctx = useMemo<AccessContext>(
-    () => ({ fw, subnets, clients, uiZone, wireless, network, dhcp, outside, uplinkNetworks, extras }),
-    [fw, subnets, clients, uiZone, wireless, network, dhcp, outside, uplinkNetworks, extras],
+    () => ({ fw, subnets, clients, uiZone, wireless, network, dhcp, outside, uplinkNetworks, extras, forcers }),
+    [fw, subnets, clients, uiZone, wireless, network, dhcp, outside, uplinkNetworks, extras, forcers],
   );
   return {
     ctx,
@@ -100,6 +103,6 @@ export function useAccessContext(base: { fw: UciConfig; subnets: Subnet[]; clien
     /** The WAN is behind another router or carrier-grade NAT: nothing arrives from the real internet. */
     exposure,
     /** This router gets its internet through its LAN (an access point): "Internet" is its unused WAN. */
-    accessPoint: !!ifaces && !!lanUplink(ifaces, wanNetworks(fw)),
+    accessPoint: !!ifaces && !!lanUplink(ifaces, wanNetworks(fw, network)),
   };
 }

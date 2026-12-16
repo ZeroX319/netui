@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'preact/compat';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { useParams } from 'wouter-preact';
 import type { UciConfig } from '../../api/types';
+import { useUci } from '../../api/queries';
 import { useApply } from '../../api/useApply';
 import { displayName } from '../../model/clients';
 import {
@@ -17,7 +18,7 @@ import {
 } from '../../model/firewall';
 import { useClients, useNetworks, useWanExposure } from '../../model/hooks';
 import { NatNotice } from '../../components/NatNotice';
-import { isTunnelNetwork, type Subnet } from '../../model/network';
+import { isTunnelNetwork, wanZoneName, type Subnet } from '../../model/network';
 import { zoneOfNetwork } from '../../model/policy';
 import { inSubnet } from '../../lib/ip';
 import { useDraft } from '../../lib/useDraft';
@@ -57,21 +58,25 @@ function PortForwardForm({
   pf,
   subnets,
   fw,
+  network,
   hosts,
   onClose,
 }: {
   pf?: PortForward;
   subnets: Subnet[];
   fw: UciConfig;
+  network?: UciConfig;
   hosts: Host[];
   onClose: () => void;
 }) {
   const apply = useApply();
+  // The internet zone is not always called wan.
+  const internet = wanZoneName(fw, network);
   const source = useMemo<PortForwardDraft>(() => {
-    if (!pf) return newPortForward();
+    if (!pf) return newPortForward(internet);
     const { section: _, ...rest } = pf;
     return rest;
-  }, [pf]);
+  }, [pf, internet]);
   const { draft, dirty, stale, reset, update } = useDraft(source);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [touched, setTouched] = useState(false);
@@ -247,7 +252,7 @@ function Loading() {
   );
 }
 
-function PortForwards({ fw, subnets, hosts }: { fw: UciConfig; subnets: Subnet[]; hosts: Host[] }) {
+function PortForwards({ fw, subnets, hosts, network }: { fw: UciConfig; subnets: Subnet[]; hosts: Host[]; network?: UciConfig }) {
   const [sel, setSel] = useState<string | 'new' | null>(null);
   const exposure = useWanExposure();
   const forwards = useMemo(() => normalizePortForwards(fw), [fw]);
@@ -310,9 +315,9 @@ function PortForwards({ fw, subnets, hosts }: { fw: UciConfig; subnets: Subnet[]
       <div class="mt-4">
         <DmzCard fw={fw} hosts={hosts} zoneFor={(ip) => zoneFor(ip, subnets, fw)} />
       </div>
-      {sel === 'new' && <PortForwardForm subnets={subnets} fw={fw} hosts={hosts} onClose={() => setSel(null)} />}
+      {sel === 'new' && <PortForwardForm subnets={subnets} fw={fw} network={network} hosts={hosts} onClose={() => setSel(null)} />}
       {current && (
-        <PortForwardForm key={current.section} pf={current} subnets={subnets} fw={fw} hosts={hosts} onClose={() => setSel(null)} />
+        <PortForwardForm key={current.section} pf={current} subnets={subnets} fw={fw} network={network} hosts={hosts} onClose={() => setSel(null)} />
       )}
     </>
   );
@@ -321,6 +326,9 @@ function PortForwards({ fw, subnets, hosts }: { fw: UciConfig; subnets: Subnet[]
 export function FirewallPage() {
   const { clients, subnets, firewall, dhcp, error } = useClients();
   const { networks } = useNetworks();
+  // Tells a VPN server's zone from a way to the internet.
+  const networkQuery = useUci('network');
+  const network = networkQuery.data;
   const apply = useApply();
   // /settings/security/access/device:<mac> opens the Access Map on that device.
   const params = useParams<{ tab?: string; focus?: string }>();
@@ -355,20 +363,20 @@ export function FirewallPage() {
       <div class="mb-4">
         <Tabs flush value={tab} onChange={setTab} tabs={TABS} />
       </div>
-      {!fw ? (
+      {!fw || networkQuery.isLoading ? (
         <Loading />
       ) : tab === 'access' ? (
         <Suspense fallback={<Loading />}>
           <AccessMapTab key={focus} fw={fw} subnets={subnets} clients={clients} uiZone={uiZone} initialFocus={focus} onTab={setTab} />
         </Suspense>
       ) : tab === 'policies' ? (
-        <PolicyTab fw={fw} uiZone={uiZone} />
+        <PolicyTab fw={fw} uiZone={uiZone} network={network} />
       ) : tab === 'rules' ? (
-        <TrafficRulesTab fw={fw} subnets={subnets} clients={clients} />
+        <TrafficRulesTab fw={fw} subnets={subnets} clients={clients} network={network} />
       ) : tab === 'forwards' ? (
-        <PortForwards fw={fw} subnets={subnets} hosts={hosts} />
+        <PortForwards fw={fw} subnets={subnets} hosts={hosts} network={network} />
       ) : tab === 'filtering' ? (
-        dhcp.data && networks ? <ContentFilterTab networks={networkIds} dhcp={dhcp.data} fw={fw} subnets={subnets} /> : <Loading />
+        dhcp.data && networks ? <ContentFilterTab networks={networkIds} dhcp={dhcp.data} fw={fw} subnets={subnets} network={network} /> : <Loading />
       ) : (
         <Card flush>
           {blocked.length === 0 ? (

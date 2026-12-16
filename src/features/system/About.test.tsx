@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/preact';
-import { resetRouter } from '../../../test/fakeRouter';
+import { resetRouter, router } from '../../../test/fakeRouter';
+import { recorded, seedDevices } from '../../../test/fakeReads/devices';
 import { fixtures } from '../../../test/fixtures';
 import { renderApp } from '../../../test/renderApp';
 import release from '../../../test/fixtures/github/releases.latest.json';
@@ -61,6 +62,17 @@ describe('About netui', () => {
     expect(within(card).queryByText(/--force-space/)).toBeNull();
     // One request for the header and the card together.
     expect(github).toHaveBeenCalledTimes(1);
+    // No access points here: nothing about them.
+    expect(within(card).queryByText(/netui-agent/)).toBeNull();
+  });
+
+  it('points to Devices for the access points\' netui-agent', async () => {
+    seedDevices(router, { managed: [recorded.device] });
+    latestIs('v99.0.0');
+    renderApp('#/settings/system');
+    const card = await about();
+    const note = await within(card).findByText(/it offers to update netui-agent on your access points/);
+    expect(within(note).getByRole('link', { name: 'Devices' }).getAttribute('href')).toBe('#/devices');
   });
 
   it('on 24.10, says what to do when opkg finds too little room', async () => {

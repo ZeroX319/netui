@@ -4,7 +4,7 @@ import { seedFreeSpace } from '../../../test/fakeReads/packages';
 import { resetRouter, router } from '../../../test/fakeRouter';
 import { renderApp } from '../../../test/renderApp';
 import { applyReviewed } from '../../../test/applyFlow';
-import { type } from '../../../test/dom';
+import { pick, type } from '../../../test/dom';
 import type { UciGet } from '../../api/types';
 import recorded from '../../../test/fixtures/ubus/bench-v2/gateway.uci.get.adblock-fast.json';
 
@@ -37,6 +37,16 @@ describe('ad blocking', () => {
     expect(Object.values(cfg).find((s) => s.name === 'Hagezi - Pro')!.enabled).toBe('1');
     expect(router.calls.some((x) => x.object === 'netui.services' && x.method === 'adblock_apply')).toBe(true);
     expect(await screen.findByText(/Blocking 227,848 domains/, {}, { timeout: 8000 })).toBeTruthy();
+  }, 12_000);
+
+  it('a filter turned on turns its force DNS off, without downloading the lists again', async () => {
+    router.configs['adblock-fast']!.config!.enabled = '1';
+    await card();
+    await screen.findByRole('combobox', { name: 'Content filter for LAN' });
+    pick(document.body, 'Content filter for LAN', 'family');
+    await applyReviewed();
+    expect(router.configs['adblock-fast']!.config).toMatchObject({ force_dns: '0', netui_force_dns: '1' });
+    expect(router.calls.some((x) => x.object === 'netui.services' && x.method === 'adblock_apply')).toBe(false);
   }, 12_000);
 
   it('does not accept a bad domain', async () => {

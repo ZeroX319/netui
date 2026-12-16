@@ -533,10 +533,11 @@ export interface ManagedDevice {
   /** Current address (DHCP lease by MAC), else the last one seen. */
   ip?: string;
   online: boolean;
-  hostname?: string;
+  /** null while offline, like `agent`. */
+  hostname?: string | null;
   release?: string;
   /** netui-agent version, only while online. */
-  agent?: string;
+  agent?: string | null;
   /** Unix seconds. */
   adopted_at?: number;
   /** It proves its identity before the gateway sends it anything (false: an older agent). Absent from older gateways. */
@@ -548,6 +549,19 @@ export interface ManagedDevice {
    * (no sync, no settings, no restart; its login there is read-only). Absent from older gateways.
    */
   monitor?: boolean;
+  /** The gateway's job that installs the newest netui-agent on it (netui.devices update); absent when none ran since the gateway started. */
+  update?: AgentUpdate;
+}
+
+export interface AgentUpdate {
+  state: 'running' | 'done' | 'failed';
+  /** Unix seconds. */
+  started: number;
+  /** failed: why, as a sentence without a period. */
+  error?: string;
+  /** done: netui-agent before and after ("0.6.0-r1"). */
+  from?: string;
+  version?: string;
 }
 
 /** An access point running netui-agent that no gateway here has adopted. */

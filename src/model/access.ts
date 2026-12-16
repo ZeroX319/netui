@@ -23,7 +23,7 @@ import type { FirewallExtras, UciConfig, UciSection } from '../api/types';
 import { bool, list, sectionsOfType, str, type UciOp } from '../api/uci';
 import { inSubnet, isIPv4, parseCidr } from '../lib/ip';
 import { displayName, type Client } from './clients';
-import { normalizeFilters } from './contentFilter';
+import { normalizeFilters, RESOLVERS, type DnsForcers } from './contentFilter';
 import { DMZ_NAME } from './firewall';
 import { networkLabel, type Subnet } from './network';
 import { cellOps, policyMatrix, ROUTER, zoneList, type PolicyCell, type PolicyMatrix, type Zone } from './policy';
@@ -154,6 +154,8 @@ export interface AccessContext {
   uplinkNetworks?: string[];
   /** The DHCP config: which networks hand out a content filter's DNS servers. */
   dhcp?: UciConfig;
+  /** Ad blocking's and DNS over HTTPS's configs: their force DNS sends a network's lookups past the content filter. */
+  forcers?: DnsForcers;
   /** What changes reachability outside the firewall config (see Outside). */
   outside?: Outside;
   /** What fw4 applies besides its config (netui.services firewall); null: could not be read. */
@@ -508,10 +510,11 @@ function model(ctx: AccessContext): Model {
   if (cached) return cached;
   // A zone switched off does not exist for fw4: its networks are in no zone.
   const local = new Set(ctx.subnets.map((n) => n.network));
-  const zones = zoneList(ctx.fw)
+  const zones = zoneList(ctx.fw, ctx.network)
     .filter((z) => bool(ctx.fw[z.section]?.enabled, true))
     // A zone that carries the default route and none of the local networks is
-    // the internet, whatever its name and with or without masquerading.
+    // the internet, whatever its name, whatever it forwards to, and with or
+    // without masquerading.
     .map((z) => {
       const up = z.networks.some((n) => ctx.uplinkNetworks?.includes(n));
       if (!z.internet && up && !z.networks.some((n) => local.has(n))) return { ...z, internet: true };
@@ -622,7 +625,7 @@ function model(ctx: AccessContext): Model {
     ctx,
     zones,
     uplinks,
-    matrix: policyMatrix(ctx.fw, ctx.uiZone),
+    matrix: policyMatrix(ctx.fw, ctx.uiZone, ctx.network),
     defaults: sectionsOfType(ctx.fw, 'defaults')[0],
     anyRules,
     zoneRules,
@@ -1036,7 +1039,8 @@ function walk(m: Model, src: End, srcZone: Zone | undefined, dest: End, destZone
 
 function policyText(c: PolicyCell, src: End, dest: End, sz: Zone, dz: Zone | undefined): string {
   const allow = c.verdict === 'allow';
-  const s = src.place.kind === 'internet' ? 'The internet' : `${networkLabel(src.network ?? sz.name)}`;
+  // With more than one way in, each says which.
+  const s = src.place.kind === 'internet' ? `The internet${sz.name !== 'wan' ? ` (${networkLabel(sz.networks[0] ?? sz.name)})` : ''}` : `${networkLabel(src.network ?? sz.name)}`;
   switch (c.via) {
     case 'input':
       return allow
@@ -1049,7 +1053,7 @@ function policyText(c: PolicyCell, src: End, dest: End, sz: Zone, dz: Zone | und
     case 'forwarding':
       return allow
         ? `${s} is allowed to start connections to ${dz?.internet ? `the internet${dz.name !== 'wan' ? ` (${networkLabel(dz.networks[0] ?? dz.name)})` : ''}` : (dz ? networkLabel(dz.networks[0] ?? dz.name) : dest.label)}.`
-        : `Everything else is blocked: no forwarding from ${s} to ${dz?.internet ? 'the internet' : dest.label}.`;
+        : `Everything else is blocked: no forwarding from ${s.replace(/^The internet/, 'the internet')} to ${dz?.internet ? 'the internet' : dest.label}.`;
     case 'default':
       return allow ? 'The firewall’s default forward policy allows it.' : 'The firewall’s default forward policy blocks it.';
   }
@@ -1201,8 +1205,10 @@ function union(ws: Walk[], dest: End): Path | undefined {
   if (ws.length === 1) return p;
   const texts = new Set<string>();
   const uniq = (list: Why[]) => list.filter((y) => !texts.has(y.text) && texts.add(y.text));
-  p.why = uniq(ws.flatMap((w) => w.why));
-  p.unsure = uniq(ws.flatMap((w) => w.unsure));
+  // The most open walk decides: its reasons lead.
+  const order = [top, ...ws.filter((w) => w !== top)];
+  p.why = uniq(order.flatMap((w) => w.why));
+  p.unsure = uniq(order.flatMap((w) => w.unsure));
   if (top.level === 'some' && top.base === 'block') {
     const all = ws.filter((w) => w.level === 'some' && w.base === 'block');
     p.openings = all.flatMap((w) => w.openings);
@@ -1982,7 +1988,8 @@ export function isolationChecks(
         id: 'inbound',
         status: 'warn',
         title: 'The internet can reach every port',
-        detail: `${inet.why[0]?.text ?? ''} Forward only the ports a service needs.`,
+        // What opens everything: the DMZ, else the policy or rule that lets the internet in.
+        detail: `${(inet.why.find((y) => y.text.startsWith('The DMZ')) ?? inet.routed?.why.find((y) => y.tab === 'policies') ?? inet.routed?.why[0] ?? inet.why[0])?.text ?? ''} Forward only the ports a service needs.`,
         expected: { should: allowForwards ? 'Forwarded ports' : 'Nothing', is: 'Everything' },
         tab: 'forwards',
       });
@@ -2114,9 +2121,27 @@ export function isolationChecks(
       break;
     }
     case 'kids': {
-      const f = ctx.dhcp ? normalizeFilters([network], ctx.dhcp, fw)[0] : undefined;
+      const f = ctx.dhcp ? normalizeFilters([network], ctx.dhcp, fw, ctx.network, ctx.forcers)[0] : undefined;
       if (!f) checks.push({ id: 'filter', status: 'info', title: 'Content filter: not checked', detail: 'netui could not read the DHCP settings that hold it.' });
-      else if (f.incomplete) checks.push({ id: 'filter', status: 'warn', title: 'The content filter is only half set', detail: 'Its DNS servers and its firewall rule disagree: set it again under Ad Blocking & Filtering.', tab: 'filtering' });
+      else if (f.level !== 'none' && f.bypass.length) {
+        checks.push({
+          id: 'filter',
+          status: 'warn',
+          title: `${f.bypass.join(' and ').replace(/^./, (c) => c.toUpperCase())} ${f.bypass.length > 1 ? 'send' : 'sends'} ${name}’s DNS to the router`,
+          detail: 'Every lookup, the filter’s own too, is answered by the router without the filter. Use Repair under Ad Blocking & Filtering: it turns that forcing off.',
+          tab: 'filtering',
+        });
+      } else if (f.level !== 'none' && f.uncovered.length) {
+        // A way out added since (a VPN service, a second uplink): the block on other DNS servers is not there.
+        const ways = f.uncovered.map((z) => networkLabel(zoneList(fw, ctx.network).find((x) => x.name === z)?.networks[0] ?? z));
+        checks.push({
+          id: 'filter',
+          status: 'warn',
+          title: 'The content filter does not cover every way out',
+          detail: `DNS to any other server still passes through ${joinNames(ways)}. Use Repair under Ad Blocking & Filtering.`,
+          tab: 'filtering',
+        });
+      } else if (f.incomplete) checks.push({ id: 'filter', status: 'warn', title: 'The content filter is only half set', detail: 'Its DNS servers and its firewall rule disagree: set it again under Ad Blocking & Filtering.', tab: 'filtering' });
       else if (f.level === 'none') {
         checks.push({
           id: 'filter',
@@ -2127,11 +2152,15 @@ export function isolationChecks(
           tab: 'filtering',
         });
       } else {
+        // Through a VPN tunnel the provider may answer DNS itself: netui cannot tell.
+        const tunnel = f.tunnels.length
+          ? ` Through ${joinNames(f.tunnels)}, the provider may answer DNS itself, without the filter: add ${RESOLVERS[f.level].v4.join(' and ')} to the VPN’s Skip the VPN list to keep it there.`
+          : '';
         checks.push({
           id: 'filter',
-          status: f.level === 'family' ? 'ok' : 'info',
+          status: f.level === 'family' && !tunnel ? 'ok' : 'info',
           title: f.level === 'family' ? `${name} uses the family filter, and plain DNS to other servers is blocked` : `${name} blocks malware sites only`,
-          detail: f.level === 'family' ? 'Devices get the filtering DNS servers, and the firewall refuses DNS to any other server.' : 'Adult sites are not filtered: choose Family under Ad Blocking & Filtering for that.',
+          detail: (f.level === 'family' ? 'Devices get the filtering DNS servers, and the firewall refuses DNS to any other server.' : 'Adult sites are not filtered: choose Family under Ad Blocking & Filtering for that.') + tunnel,
           tab: f.level === 'family' ? undefined : 'filtering',
         });
       }

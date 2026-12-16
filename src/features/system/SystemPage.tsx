@@ -21,6 +21,7 @@ import { formatBytes, formatDuration } from '../../lib/format';
 import { useDraft } from '../../lib/useDraft';
 import { Modal } from '../../components/overlay';
 import { FirmwarePanel } from '../../components/FirmwarePanel';
+import { AgentsFirst } from './AgentsFirst';
 import { IconPower } from '../../components/icons';
 import { Banner, Button, Card, Detail, Field, LoadError, Meter, Page, Spinner, ToggleRow } from '../../components/ui';
 import { rebootAndWait, rebootDeps, waitForRestart, type RebootPhase } from './reboot';
@@ -245,7 +246,7 @@ function FirmwareCard() {
   const [uploading, setUploading] = useState(false);
   return (
     <Card title="Firmware">
-      <FirmwarePanel fw={fw} what="router" fullscreen />
+      <FirmwarePanel fw={fw} what="router" fullscreen caution={<AgentsFirst />} />
       {!getSession()?.readOnly && (
         <p class="mt-3 border-t border-line pt-3 text-xs text-muted">
           Have an image file?{' '}

@@ -52,6 +52,16 @@ describe('multi-WAN', () => {
     expect(readMultiWan(configs.network!, configs.mwan3!)).toMatchObject({ supported: true, enabled: false, mode: 'balance' });
   });
 
+  it('puts WAN2 in the zone WAN1 is in when that zone is not called wan', () => {
+    const b = bench('plain');
+    const zone = Object.values(b.configs.firewall!).find((z) => z.name === 'wan')!;
+    zone.name = 'internet';
+    const next = apply(b.configs, multiWanOps(draft, b.ctx));
+    expect(next.firewall[zone['.name']]!.network).toContain('wanb');
+    const removed = apply(next, removeMultiWanOps({ ...b.ctx, network: next.network, firewall: next.firewall, mwan3: next.mwan3 }));
+    expect(removed.firewall[zone['.name']]!.network).not.toContain('wanb');
+  });
+
   it('adds WAN2 on a LAN port: out of the bridge, into the wan zone, failover in mwan3', () => {
     const b = bench('plain');
     const next = apply(b.configs, multiWanOps(draft, b.ctx));

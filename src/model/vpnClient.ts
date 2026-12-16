@@ -79,6 +79,7 @@ import { inSubnet, isIPv4, parseCidr } from '../lib/ip';
 import { isHostname, isIPv6 } from './dns';
 import { wanZoneName } from './network';
 import { isWgProto, normalizePeerLive, restartOps, type PeerLive } from './vpn';
+import { FILTER_PREFIX } from './contentFilter';
 
 import { CLIENT_IFACE, CLIENT_TABLE, clientSection } from './vpnClientNames';
 
@@ -986,5 +987,9 @@ function deleteSections(ctx: Ctx): UciOp[] {
     ...[clientSection.zone, clientSection.lan]
       .filter((n) => ctx.firewall[n])
       .map((n): UciOp => ({ op: 'delete', config: 'firewall', section: n })),
+    // Content Filtering's rules for this way out: they would name a zone that is gone.
+    ...sectionsOfType(ctx.firewall, 'rule')
+      .filter((r) => (str(r.name) ?? '').startsWith(FILTER_PREFIX) && str(r.dest) === (str(ctx.firewall[clientSection.zone]?.name) ?? CLIENT_IFACE))
+      .map((r): UciOp => ({ op: 'delete', config: 'firewall', section: r['.name'] })),
   ];
 }

@@ -189,7 +189,7 @@ export function useApplyController(deps: () => ApplyDeps = browserDeps, target: 
       const result = await runApply(plan, deps(), (phase) => setState({ step: 'running', phase, plan }));
       if (result.outcome === 'redirected' || result.outcome === 'expired') return;
       if (result.outcome === 'confirmed') await target.record?.(plan);
-      const failed = result.outcome === 'confirmed' ? await target.after(plan.packages) : [];
+      const failed = result.outcome === 'confirmed' ? await target.after(plan.packages.filter((p) => !plan.quiet?.includes(p))) : [];
       setState({ step: 'done', result, plan, ...(failed.length ? { failedServices: failed } : {}) });
       if (result.outcome === 'confirmed') plan.onConfirmed?.();
       if (result.outcome !== 'busy') await refresh();

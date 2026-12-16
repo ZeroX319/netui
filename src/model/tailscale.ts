@@ -144,7 +144,7 @@ export function tailscaleFirewallOps(
     else if (firewall[name]) ops.push({ op: 'delete', config: 'firewall', section: name });
   };
   want(tsSection.lan, access.share, { src: 'tailscale', dest: lanZone(firewall) });
-  want(tsSection.wan, access.exitNode, { src: 'tailscale', dest: wanZoneName(firewall) });
+  want(tsSection.wan, access.exitNode, { src: 'tailscale', dest: wanZoneName(firewall, ctx.network) });
   return ops;
 }
 

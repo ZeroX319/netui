@@ -25,6 +25,7 @@ import * as extras from './network';
 import type { InterfaceDump } from '../api/types';
 import labApDump from '../../test/fixtures/ubus/ap/tl-wdr4300/network.interface.dump.json';
 import { FakeRouter, stageOn } from '../../test/fakeRouter';
+import { internetZone } from './policy';
 
 describe('findUplink', () => {
   it('finds the interface with the default route', () => {
@@ -101,6 +102,38 @@ describe('wanNetworks', () => {
     const lan = Object.values(fw).find((z) => z['.type'] === 'zone' && z.name === 'lan')!;
     lan.masq = '1';
     expect([...wanNetworks(fw)]).toEqual(['wan', 'wan6']);
+  });
+
+  it('leaves out a masquerading zone that forwards to the WAN (a VPN server, a guest network)', () => {
+    const fw = fixtures.uci.firewall();
+    fw.wg_zone = { '.name': 'wg_zone', '.type': 'zone', '.anonymous': false, '.index': 90, name: 'wireguard', network: ['wg0'], masq: '1' } as never;
+    fw.wg_wan = { '.name': 'wg_wan', '.type': 'forwarding', '.anonymous': false, '.index': 91, src: 'wireguard', dest: 'wan' } as never;
+    expect([...wanNetworks(fw)]).toEqual(['wan', 'wan6']);
+    (fw.wg_wan as { enabled?: string }).enabled = '0';
+    expect([...wanNetworks(fw)]).toEqual(['wan', 'wan6', 'wg0']);
+  });
+
+  it('keeps a network that gets its address from upstream an uplink, whatever its zone forwards to', () => {
+    const fw = fixtures.uci.firewall();
+    const sec = (name: string, type: string, v: Record<string, string | string[]>) => ({ '.name': name, '.type': type, '.anonymous': false, '.index': 90, ...v }) as never;
+    fw.lte_zone = sec('lte_zone', 'zone', { name: 'lte', network: ['lte'], masq: '1' });
+    fw.lte_wan = sec('lte_wan', 'forwarding', { src: 'lte', dest: 'wan' });
+    expect([...wanNetworks(fw)]).toEqual(['wan', 'wan6']);
+    expect([...wanNetworks(fw, { lte: sec('lte', 'interface', { proto: 'qmi' }) })]).toEqual(['wan', 'wan6', 'lte']);
+    // Two uplinks that forward to each other are both uplinks.
+    fw.wan_lte = sec('wan_lte', 'forwarding', { src: 'wan', dest: 'lte' });
+    expect([...wanNetworks(fw)]).toEqual(['wan', 'wan6', 'lte']);
+  });
+
+  it('names the zone called wan for new rules, wherever it stands in the config', () => {
+    const fw = fixtures.uci.firewall();
+    expect(extras.wanZoneName(fw)).toBe('wan');
+    // Another uplink zone listed before it.
+    const first = { '.name': 'a_zone', '.type': 'zone', '.anonymous': false, '.index': -1, name: 'vpn', network: ['vpn'], masq: '1' } as never;
+    const reordered = { a_zone: first, ...fw };
+    expect([...wanNetworks(reordered)]).toEqual(['vpn', 'wan', 'wan6']);
+    expect(extras.wanZoneName(reordered)).toBe('wan');
+    expect(internetZone(reordered)).toBe('wan');
   });
 
   it('reads the wan zone networks', () => {

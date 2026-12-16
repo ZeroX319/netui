@@ -17,7 +17,7 @@ export function firmwareVersion(release: string | undefined): string | undefined
  * netui-agent `agent` ("0.4.9-r1") is `min` ("0.4.9") or newer. Unknown
  * versions (no agent, a development build without numbers) count as older.
  */
-export function agentAtLeast(agent: string | undefined, min: string): boolean {
+export function agentAtLeast(agent: string | null | undefined, min: string): boolean {
   const have = /^(\d+)\.(\d+)\.(\d+)/.exec(agent ?? '');
   if (!have) return false;
   const want = min.split('.').map(Number);
@@ -30,6 +30,28 @@ export function agentAtLeast(agent: string | undefined, min: string): boolean {
 
 /** netui-agent that keeps the settings from before adoption (netui.agent backup/restore). */
 export const AGENT_RESTORE = '0.4.9';
+
+/**
+ * netui-agent whose web certificate newer OpenWrt releases on the gateway
+ * accept: their TLS library takes an address in a URL only for a
+ * certificate's IP entry, which older agents did not write.
+ */
+export const AGENT_NAMES = '0.7.0';
+
+/**
+ * Access points known to run a netui-agent older than `min`: online (an
+ * offline one reports no version), and not just updated (the list shows the
+ * new version a moment after the update ends).
+ */
+export function olderAgents(devices: ManagedDevice[], min: string): ManagedDevice[] {
+  return devices.filter(
+    (d) =>
+      d.online &&
+      /^\d+\.\d+\.\d+/.test(d.agent ?? '') &&
+      !agentAtLeast(d.agent, min) &&
+      !(d.update?.state === 'done' && agentAtLeast(d.update.version, min)),
+  );
+}
 
 /** Online devices first, then by name. */
 export function sortDevices(devices: ManagedDevice[]): ManagedDevice[] {

@@ -58,6 +58,16 @@ export async function adoptDevice(ip: string, password: string, name: string, op
   return check(await call<AdoptResult>('netui.devices', 'adopt', { ip, password, name, ...extra })).device!;
 }
 
+/**
+ * Install the newest netui-agent on an access point: the gateway signs in to
+ * it over SSH as root, in a background job that `listDevices` reports as the
+ * device's `update`. Also reaches one whose netui-agent no longer answers
+ * the gateway.
+ */
+export async function updateAgent(mac: string) {
+  check(await call<DevicePluginError>('netui.devices', 'update', { mac }));
+}
+
 /** `restore`: the access point puts back the settings it had before adoption and restarts (see deviceBackup). */
 export async function forgetDevice(mac: string, restore = false) {
   check(await call<DevicePluginError>('netui.devices', 'forget', restore ? { mac, restore: true } : { mac }));

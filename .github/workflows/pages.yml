@@ -54,6 +54,9 @@ jobs:
           gh release download --repo "$GITHUB_REPOSITORY" \
             --pattern '*.apk' --pattern '*.ipk' --pattern SHA256SUMS
           sha256sum -c SHA256SUMS
+          # Which release these are ("0.7.0-r1"): netui's update of netui-agent
+          # on an access point installs nothing when it already runs it.
+          ls netui-agent-[0-9]*.apk | sed 's/^netui-agent-//; s/\.apk$//' > VERSION
           mv netui-agent-[0-9]*.apk netui-agent.apk
           mv netui-agent_[0-9]*.ipk netui-agent.ipk
           mv netui-[0-9]*.apk netui.apk

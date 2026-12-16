@@ -41,7 +41,7 @@ describe('Health Check', () => {
   });
 
   it('shows a banner on the dashboard', async () => {
-    wanZone().forward = 'ACCEPT';
+    wanZone().input = 'ACCEPT';
     renderApp('#/');
     await screen.findByText('Health check: 1 risk.');
   });

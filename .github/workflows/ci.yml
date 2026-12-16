@@ -25,7 +25,8 @@ jobs:
         run: npm run check:budget
 
   # netui's rpcd plugins under a real rpcd in the official OpenWrt images
-  # (24.10 and 25.12): each loads, and polled calls stay bounded.
+  # (24.10 and 25.12): each loads, polled calls stay bounded, and the gateway
+  # reaches an access point over pinned HTTPS.
   plugins:
     runs-on: ubuntu-latest
     steps:

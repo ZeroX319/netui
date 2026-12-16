@@ -65,7 +65,7 @@ const isV6Proto = (p: string | undefined) => p === 'dhcpv6' || p === '6in4' || p
 
 /** The primary WAN section: "wan" if present, else the first IPv4 interface in the wan zone. */
 export function normalizeWan(network: UciConfig, firewall: UciConfig | undefined): Wan | undefined {
-  const zone = [...wanNetworks(firewall)];
+  const zone = [...wanNetworks(firewall, network)];
   const ifaces = sectionsOfType(network, 'interface').filter((s) => zone.includes(s['.name']));
   const s = ifaces.find((x) => x['.name'] === 'wan') ?? ifaces.find((x) => !isV6Proto(str(x.proto)));
   if (!s) return undefined;

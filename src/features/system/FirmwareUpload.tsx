@@ -7,6 +7,7 @@ import { Modal } from '../../components/overlay';
 import { Banner, Button, Detail, Spinner } from '../../components/ui';
 import { BusyOverlay, PHASE_TEXT } from './BusyOverlay';
 import { rebootDeps, waitForRestart, type RebootPhase } from './reboot';
+import { AgentsFirst } from './AgentsFirst';
 
 /** Flashing writes the image before the restart: allow far longer than a plain restart. */
 const FLASH_WAIT_MS = 15 * 60_000;
@@ -146,6 +147,7 @@ export function FirmwareUpload({ onClose }: { onClose: () => void }) {
             {error}
           </Banner>
         )}
+        <AgentsFirst />
       </div>
     </Modal>
   );

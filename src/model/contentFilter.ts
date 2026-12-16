@@ -12,13 +12,34 @@
 //   firewall rule "netui: filter <net>"      REJECT tcp/udp 53 and 853 from the
 //                                             network to the internet unless the
 //                                             destination is one of the resolvers.
+//                                             One rule per way out (the WAN zone, a
+//                                             VPN service's, ...), all by that name:
+//                                             a rule names one destination zone, and
+//                                             DNS leaving through another would pass.
 // Every other dhcp_option entry is kept in place.
+//
+// Ad blocking (adblock-fast) and DNS over HTTPS (https-dns-proxy) each have a
+// "force DNS" of their own: a redirect of port 53 from the networks they list
+// (by name, used as the zone name; "lan" when unset) to the router. It comes
+// before this filter's rules and catches every lookup, the filter's own
+// servers' too, so the router answers them unfiltered. A filtered network
+// they cover counts as partly applied; turning a filter on (or Repair) turns
+// their force DNS off, as saving ad blocking with a filter on already does,
+// and marks it (netui_force_dns '1'; both packages ignore options they do not
+// know). Turning the last filter off turns a marked force DNS on again.
+//
+// Lookups that leave through a VPN tunnel may never reach the filter: some
+// providers answer every plain DNS lookup in the tunnel themselves (seen on the
+// bench: an answer from an address with no DNS server). netui cannot tell, so
+// it says so, unless the filter's servers are on the tunnel's skip list (a
+// network rule "to <server> lookup main", as the VPN service writes it).
 
 import type { UciConfig, UciValue } from '../api/types';
-import { diffSection, list, sectionsOfType, str, type UciOp } from '../api/uci';
-import { findDhcpOption, setDhcpOption } from './dns';
-import type { Subnet } from './network';
-import { internetZone, zoneOfNetwork } from './policy';
+import { bool, diffSection, list, sectionsOfType, str, type UciOp } from '../api/uci';
+import { dnsmasqSection, findDhcpOption, setDhcpOption } from './dns';
+import { isTunnelNetwork, networkLabel, type Subnet } from './network';
+import { inSubnet, parseCidr } from '../lib/ip';
+import { policyMatrix, zoneList, zoneOfNetwork } from './policy';
 
 export type FilterLevel = 'none' | 'malware' | 'family';
 
@@ -40,11 +61,19 @@ export interface NetworkFilter {
   /** dhcp section serving the network. */
   pool?: string;
   zone?: string;
-  /** netui's firewall rule for this network. */
+  /** netui's firewall rule for this network (the first, when there are several ways out). */
   rule?: string;
+  /** Every rule of this network's filter. */
+  rules: string[];
+  /** Ways out (zone names) the rules do not cover: DNS to any server passes there. */
+  uncovered: string[];
+  /** Services that send this network's DNS to the router (see the top of this file): 'ad blocking', 'DNS over HTTPS'. */
+  bypass: string[];
+  /** VPN tunnels its lookups may leave through, where the provider may answer them itself (labels). */
+  tunnels: string[];
   /** Custom DNS servers (Networks page or LuCI) a filter would override. */
   foreignDns: string[];
-  /** The DHCP and firewall halves disagree (edited elsewhere, or half-applied). */
+  /** The DHCP and firewall halves disagree (edited elsewhere, or half-applied), a way out is not covered, or a service sends its DNS to the router. */
   incomplete: boolean;
   /** Why filtering cannot be switched on. */
   blocker?: string;
@@ -59,15 +88,116 @@ function levelFromRule(dest: string[]): FilterLevel {
   return LEVELS.find((l) => dest.includes(`!${RESOLVERS[l].v4[0]}`)) ?? 'none';
 }
 
-export function normalizeFilters(networks: string[], dhcp: UciConfig, fw: UciConfig): NetworkFilter[] {
+/**
+ * The zones the filtered network's DNS can leave through: internet zones its
+ * zone may forward to (a forwarding, or the default forward policy), the one
+ * called wan first. A VPN service only the LAN uses is no way out for the IoT
+ * network. With none (or no zone), the first internet zone, as before.
+ */
+function waysOut(fw: UciConfig, network: UciConfig | undefined, zone: string | undefined): string[] {
+  const inet = zoneList(fw, network).filter((z) => z.internet).map((z) => z.name);
+  const sorted = [...inet.filter((n) => n === 'wan'), ...inet.filter((n) => n !== 'wan')];
+  const m = zone ? policyMatrix(fw, undefined, network) : undefined;
+  const open = m ? sorted.filter((z) => z !== zone && m.cell(zone!, z).verdict === 'allow') : [];
+  return open.length ? open : sorted.slice(0, 1).concat(sorted.length ? [] : ['wan']);
+}
+
+/** The configs of the services that can force DNS to the router; a missing one is not installed. */
+export interface DnsForcers {
+  adblock?: UciConfig;
+  doh?: UciConfig;
+}
+
+const names = (v: Parameters<typeof list>[0]) => list(v).flatMap((x) => x.split(/[\s,]+/)).filter(Boolean);
+
+/** The ways out that are VPN tunnels, unless the filter's servers skip them. */
+function tunnelsOut(ways: string[], fw: UciConfig, net: UciConfig | undefined, level: Level): string[] {
+  if (!net) return [];
+  const skips = sectionsOfType(net, 'rule')
+    .filter((r) => str(r.lookup) === 'main' && !bool(r.disabled, false))
+    .map((r) => parseCidr(str(r.dest) ?? ''))
+    .filter((c): c is { address: string; prefix: number } => !!c);
+  if (RESOLVERS[level].v4.every((ip) => skips.some((c) => inSubnet(ip, c.address, c.prefix)))) return [];
+  return zoneList(fw, net)
+    .filter((z) => ways.includes(z.name))
+    .flatMap((z) =>
+      z.networks.filter((n) => {
+        const i = net[n];
+        return !!i && !bool(i.disabled, false) && isTunnelNetwork({ proto: str(i.proto) ?? '', device: str(i.device) });
+      }),
+    )
+    .map(networkLabel);
+}
+
+/**
+ * Packages among `ops` whose only change is their force DNS: their own reload
+ * picks it up, so the follow-up step after the apply (for ad blocking, a new
+ * download of every block list) is not needed.
+ */
+export function forceDnsOnly(ops: UciOp[]): string[] {
+  const keys = (o: UciOp) => (o.op === 'set' ? Object.keys(o.values) : o.op === 'unset' ? o.options : null);
+  const only = (pkg: string) => {
+    const mine = ops.filter((o) => o.config === pkg);
+    return mine.length > 0 && mine.every((o) => o.op !== 'add' && o.section === 'config' && !!keys(o)?.every((k) => k === 'force_dns' || k === FORCE_MARK));
+  };
+  return ['adblock-fast', 'https-dns-proxy'].filter(only);
+}
+
+/** Marks a force DNS netui turned off for a filter: on again once no network is filtered. */
+export const FORCE_MARK = 'netui_force_dns';
+
+/** Force DNS turned back on where netui turned it off. */
+function restoreForcing(s: DnsForcers | undefined): UciOp[] {
+  const pkgs = [['adblock-fast', s?.adblock], ['https-dns-proxy', s?.doh]] as const;
+  return pkgs.flatMap(([pkg, cfg]): UciOp[] =>
+    str(cfg?.config?.[FORCE_MARK]) === '1'
+      ? [
+          { op: 'set', config: pkg, section: 'config', values: { force_dns: '1' } },
+          { op: 'unset', config: pkg, section: 'config', options: [FORCE_MARK] },
+        ]
+      : [],
+  );
+}
+
+/** Which services send this zone's DNS to the router right now, with the ops that stop them. */
+function forcing(zone: string | undefined, s: DnsForcers | undefined, dhcp: UciConfig): { name: string; ops: UciOp[] }[] {
+  if (!zone || !s) return [];
+  const out: { name: string; ops: UciOp[] }[] = [];
+  const off = (pkg: 'adblock-fast' | 'https-dns-proxy'): UciOp[] => [{ op: 'set', config: pkg, section: 'config', values: { force_dns: '0', [FORCE_MARK]: '1' } }];
+  const a = s.adblock?.config;
+  if (a && bool(a.enabled, false) && bool(a.force_dns, true)) {
+    const zones = names(a.force_dns_interface);
+    if ((zones.length ? zones : ['lan']).includes(zone)) out.push({ name: 'ad blocking', ops: off('adblock-fast') });
+  }
+  const d = s.doh?.config;
+  // Running: dnsmasq points at the proxy (as model/doh.ts reads it; not imported, to keep it out of this page).
+  if (d && bool(d.force_dns, true) && list(dnsmasqSection(dhcp)?.doh_server).length > 0) {
+    const zones = names(d.force_dns_src_interface);
+    if ((zones.length ? zones : ['lan']).includes(zone)) out.push({ name: 'DNS over HTTPS', ops: off('https-dns-proxy') });
+  }
+  return out;
+}
+
+/**
+ * `netConfig` (the network config) tells a VPN server's zone from a way out; without it the firewall config alone decides.
+ * `forcers`: ad blocking's and DNS over HTTPS's configs, when known.
+ */
+export function normalizeFilters(networks: string[], dhcp: UciConfig, fw: UciConfig, netConfig?: UciConfig, forcers?: DnsForcers): NetworkFilter[] {
   const pools = sectionsOfType(dhcp, 'dhcp');
   const rules = sectionsOfType(fw, 'rule');
   return networks.map((network) => {
+    const out = waysOut(fw, netConfig, zoneOfNetwork(fw, network)?.name);
     const pool = pools.find((p) => str(p.interface) === network);
     const opts = list(pool?.dhcp_option);
-    const rule = rules.find((r) => str(r.name) === `${FILTER_PREFIX}${network}`);
+    const mine = rules.filter((r) => str(r.name) === `${FILTER_PREFIX}${network}`);
+    const rule = mine[0];
     const fromDhcp = levelFromOptions(opts);
-    const fromRule = rule ? levelFromRule(list(rule.dest_ip)) : 'none';
+    // Every rule has to be for the same level: one left at another level is a hole.
+    const levels = new Set(mine.map((r) => levelFromRule(list(r.dest_ip))));
+    const fromRule = levels.size === 1 ? [...levels][0]! : 'none';
+    const live = mine.filter((r) => bool(r.enabled, true));
+    const dests = new Set(live.map((r) => str(r.dest)));
+    const uncovered = !mine.length || dests.has('*') ? [] : out.filter((z) => !dests.has(z));
     const v6 = list(pool?.dns);
     const zone = zoneOfNetwork(fw, network)?.name;
     const f: NetworkFilter = {
@@ -76,35 +206,45 @@ export function normalizeFilters(networks: string[], dhcp: UciConfig, fw: UciCon
       pool: pool?.['.name'],
       zone,
       rule: rule?.['.name'],
+      rules: mine.map((r) => r['.name']),
+      uncovered,
+      bypass: [],
+      tunnels: [],
       foreignDns:
         fromDhcp === 'none'
           ? [...findDhcpOption(opts, 6).flatMap((o) => o.split(',').slice(1)), ...v6]
           : v6.filter((a) => !RESOLVERS[fromDhcp].v6.includes(a)),
-      incomplete: fromDhcp !== fromRule,
+      incomplete: fromDhcp !== fromRule || uncovered.length > 0,
     };
+    if (f.level !== 'none') {
+      f.tunnels = tunnelsOut(out, fw, netConfig, f.level);
+      f.bypass = forcing(zone, forcers, dhcp).map((x) => x.name);
+      if (f.bypass.length) f.incomplete = true;
+    }
     if (!pool || str(pool.ignore) === '1') f.blocker = 'DHCP is off on this network.';
     else if (!zone) f.blocker = 'This network has no firewall zone.';
     return f;
   });
 }
 
-export function filterRuleValues(level: Level, f: NetworkFilter, ctx: { fw: UciConfig; subnets: Subnet[] }): Record<string, UciValue> {
+/** The rules for `level`: one per way out. */
+export function filterRules(level: Level, f: NetworkFilter, ctx: { fw: UciConfig; subnets: Subnet[]; network?: UciConfig }): Record<string, UciValue>[] {
   const zone = zoneOfNetwork(ctx.fw, f.network);
   const subnet = ctx.subnets.find((s) => s.network === f.network);
   // A zone shared with other networks is narrowed by IPv4 subnet, which makes
   // the rule IPv4-only: leave out the IPv6 exceptions fw4 could not pair.
   const shared = !!zone && zone.networks.length > 1 && !!subnet;
   const allowed = [...RESOLVERS[level].v4, ...(shared ? [] : RESOLVERS[level].v6)];
-  return {
+  return waysOut(ctx.fw, ctx.network, zone?.name).map((dest) => ({
     name: `${FILTER_PREFIX}${f.network}`,
     src: f.zone ?? '',
     src_ip: shared ? `${subnet!.address}/${subnet!.prefix}` : '',
-    dest: internetZone(ctx.fw),
+    dest,
     dest_ip: allowed.map((a) => `!${a}`),
     proto: ['tcp', 'udp'],
     dest_port: ['53', '853'],
     target: 'REJECT',
-  };
+  }));
 }
 
 /**
@@ -115,7 +255,7 @@ export function filterRuleValues(level: Level, f: NetworkFilter, ctx: { fw: UciC
 export function filterOps(
   f: NetworkFilter,
   level: FilterLevel,
-  ctx: { dhcp: UciConfig; fw: UciConfig; subnets: Subnet[] },
+  ctx: { dhcp: UciConfig; fw: UciConfig; subnets: Subnet[]; network?: UciConfig; forcers?: DnsForcers },
 ): UciOp[] {
   const ops: UciOp[] = [];
   if (f.pool) {
@@ -135,15 +275,20 @@ export function filterOps(
       ),
     );
   }
-  if (level === 'none') {
-    if (f.rule) ops.push({ op: 'delete', config: 'firewall', section: f.rule });
-  } else {
-    const values = filterRuleValues(level, f, { fw: ctx.fw, subnets: ctx.subnets });
-    if (f.rule) ops.push(...diffSection('firewall', f.rule, ctx.fw[f.rule], values));
+  const wanted = level === 'none' ? [] : filterRules(level, f, ctx);
+  wanted.forEach((values, i) => {
+    const section = f.rules[i];
+    // A rule switched off by hand would leave its way out open.
+    if (section) ops.push(...diffSection('firewall', section, ctx.fw[section], { ...values, enabled: '' }));
     else {
       const set = Object.fromEntries(Object.entries(values).filter(([, v]) => v.length > 0));
       ops.push({ op: 'add', config: 'firewall', type: 'rule', values: set });
     }
-  }
+  });
+  for (const section of f.rules.slice(wanted.length)) ops.push({ op: 'delete', config: 'firewall', section });
+  if (level !== 'none') for (const x of forcing(f.zone, ctx.forcers, ctx.dhcp)) ops.push(...x.ops);
+  // The last filter gone: what netui turned off for the filters comes back.
+  const others = sectionsOfType(ctx.fw, 'rule').some((r) => (str(r.name) ?? '').startsWith(FILTER_PREFIX) && !f.rules.includes(r['.name']));
+  if (level === 'none' && !others) ops.push(...restoreForcing(ctx.forcers));
   return ops;
 }

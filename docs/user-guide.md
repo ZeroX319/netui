@@ -444,7 +444,17 @@ minute. If a website stops working, put its name under **Never block**.
 
 **Content filtering** (same tab) is for families: per network, choose
 **Malware blocking**, or **Family** to also block adult sites. It uses
-Cloudflare's free filtering service.
+Cloudflare's free filtering service. Devices on that network are given the
+filtering DNS servers, and DNS to any other server is refused on every way
+out to the internet (the VPN service's too). While a network is filtered, ad
+blocking and DNS over HTTPS stop sending its DNS to the router, which would
+answer without the filter; they do again once no network is filtered.
+**Partly applied** with a **Repair** button means something changed since
+(a second way out, or one of those turned back on): Repair puts it right.
+Through a VPN service, some providers answer every DNS lookup themselves, so
+the filter may not apply there. netui says so on the network's row; adding
+the two filtering servers it names to the VPN's **Skip the VPN** list sends
+those lookups around the tunnel.
 
 **Port Forwarding** lets something on the internet reach a device at home,
 for example a game console or a home server. Only add what a device's manual
@@ -482,8 +492,13 @@ anything open to the internet, WiFi without a password or with an old or
 easily guessed one, WPS, a guest network that can reach your other devices,
 automatic port forwarding (UPnP) without secure mode, a DMZ, Smart Queues or
 speed limits that hardware offloading skips, and a clock that is never set.
-Each finding says why it matters; most have a button that fixes it (through
-the usual review, see [How changes work](#4-how-changes-work)). **Ignore**
+It also looks for a router service (sign-in pages, ssh, DNS) opened to the
+internet by a rule meant for every network, or by a port forward that ends on
+the router itself. Each finding says why it matters; most have a button that
+fixes it (through the usual review, see [How changes work](#4-how-changes-work)).
+On an access point, a guest network that goes out through your LAN cannot be
+blocked from it without losing the internet: Health Check says so and points
+to a traffic rule instead. **Ignore**
 hides a finding in this browser. The dashboard shows a line when something
 needs a look.
 
@@ -753,6 +768,20 @@ If `df /overlay` shows at least 300 KB free, type
 `opkg install --force-space netui.ipk` instead. To look for a new version, your
 browser (not the router) asks GitHub once a day; switch that off under **Check
 for updates automatically**, and use **Check Now** instead.
+
+**Updating your access points.** Each access point runs a small helper,
+netui-agent, that should be as new as netui on the main router. After you
+update netui, the **Devices** page tells you which access points run an older
+one. Click **Update netui-agent**: the main router signs in to each of them
+and installs the newest one, in about a minute, and their WiFi stays on. An
+access point you only monitor is not yours to change from here: update
+netui-agent on it the way you installed it.
+
+Do this before you update the main router's firmware. Newer OpenWrt releases
+no longer accept the certificate an older netui-agent (before 0.7.0) makes,
+and the main router then loses its connection to that access point; the
+firmware update reminds you. If it happened anyway, **Update netui-agent**
+still works: it does not need that connection.
 
 **Backups.** **Settings → System → Backup → Download** saves every setting in
 one file. Do this before big changes, and keep the file somewhere safe: it

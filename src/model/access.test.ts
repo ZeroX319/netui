@@ -24,6 +24,10 @@ import {
 
 type Row = [name: string, type: string, values: Record<string, string | string[]>];
 
+/** A config back as rows, to build a variant of it. */
+const rowsOf = (c: UciConfig): Row[] =>
+  Object.values(c).map((s) => [s['.anonymous'] ? '@x' : s['.name'], s['.type'], Object.fromEntries(Object.entries(s).filter(([k]) => !k.startsWith('.')))] as Row);
+
 function cfg(rows: Row[]): UciConfig {
   const out: UciConfig = {};
   rows.forEach(([name, type, values], i) => {
@@ -582,6 +586,36 @@ describe('more purposes', () => {
     const checks = isolationChecks('guest', 'kids', on);
     expect(checks.find((x) => x.id === 'filter')!.status).toBe('ok');
     expect(checks.map((x) => x.id)).toContain('filter-limits');
+    // Lookups through a VPN tunnel: the provider may answer them itself.
+    const tunneled: AccessContext = {
+      ...on,
+      fw: cfg([...rowsOf(on.fw), ['vpn_zone', 'zone', { name: 'vpnclient', network: ['vpnclient'], input: 'REJECT', forward: 'REJECT', masq: '1' }], ['guest_vpn', 'forwarding', { src: 'guest', dest: 'vpnclient' }], ['flt_vpn', 'rule', { name: 'netui: filter guest', src: 'guest', dest: 'vpnclient', proto: ['tcp', 'udp'], dest_port: '53', dest_ip: ['!1.1.1.3', '!1.0.0.3'], target: 'REJECT' }]]),
+      network: cfg([['vpnclient', 'interface', { proto: 'wireguard' }], ['p', 'wireguard_vpnclient', { allowed_ips: ['0.0.0.0/0'] }]]),
+    };
+    const t = isolationChecks('guest', 'kids', tunneled).find((x) => x.id === 'filter')!;
+    expect(t.status).toBe('info');
+    expect(t.detail).toMatch(/Through VPN Service, the provider may answer DNS itself.*add 1\.1\.1\.3 and 1\.0\.0\.3 to the VPN’s Skip the VPN list/);
+    // Ad blocking forcing DNS for guest: the router answers every lookup, past the filter.
+    const forcers = { adblock: { config: { '.name': 'config', '.type': 'adblock-fast', '.anonymous': false, '.index': 0, enabled: '1', force_dns_interface: ['guest'] } } } as never;
+    expect(isolationChecks('guest', 'kids', { ...on, forcers }).find((x) => x.id === 'filter')).toMatchObject({
+      status: 'warn',
+      title: 'Ad blocking sends Guest’s DNS to the router',
+      tab: 'filtering',
+    });
+    // A VPN service set up since: other DNS servers are still open through it.
+    const vpn: AccessContext = {
+      ...on,
+      fw: cfg([
+        ...rowsOf(on.fw),
+        ['vpn_zone', 'zone', { name: 'vpnclient', network: ['vpnclient'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', masq: '1' }],
+        ['guest_vpn', 'forwarding', { src: 'guest', dest: 'vpnclient' }],
+      ]),
+    };
+    expect(isolationChecks('guest', 'kids', vpn).find((x) => x.id === 'filter')).toMatchObject({
+      status: 'warn',
+      title: 'The content filter does not cover every way out',
+      detail: 'DNS to any other server still passes through VPN Service. Use Repair under Ad Blocking & Filtering.',
+    });
     // Without the DHCP settings nothing is claimed.
     expect(isolationChecks('guest', 'kids', ctx()).find((x) => x.id === 'filter')!.status).toBe('info');
   });
@@ -744,5 +778,80 @@ describe('masquerading is not the internet', () => {
     expect(localNetworks(c)).toEqual(['lan', 'servers', 'guest']);
     expect(pathBetween(INTERNET, net('guest'), c).level).toBe('none');
     expect(pathBetween(net('guest'), INTERNET, c).level).toBe('all');
+  });
+});
+
+describe('a VPN server zone that masquerades', () => {
+  // Issue report: a hand-made WireGuard server zone with masquerading, whose
+  // devices reach the LAN and go out through the WAN.
+  const fw = cfg([
+    ['@defaults', 'defaults', { input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' }],
+    ['lan_zone', 'zone', { name: 'lan', network: ['lan'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' }],
+    ['wan_zone', 'zone', { name: 'wan', network: ['wan', 'wan6'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', masq: '1' }],
+    ['wg_zone', 'zone', { name: 'wireguard', network: ['wg0'], input: 'ACCEPT', output: 'ACCEPT', forward: 'REJECT', masq: '1' }],
+    ['@forwarding', 'forwarding', { src: 'lan', dest: 'wan' }],
+    ['@forwarding', 'forwarding', { src: 'wireguard', dest: 'lan' }],
+    ['@forwarding', 'forwarding', { src: 'wireguard', dest: 'wan' }],
+    ['@forwarding', 'forwarding', { src: 'lan', dest: 'wireguard' }],
+  ]);
+  const network = cfg([
+    ['lan', 'interface', { proto: 'static', ipaddr: '192.168.1.1/24' }],
+    ['wan', 'interface', { proto: 'dhcp' }],
+    ['wg0', 'interface', { proto: 'wireguard', listen_port: '51820', addresses: ['10.14.0.1/24'] }],
+  ]);
+  const c: AccessContext = { fw, subnets: subnets.slice(0, 1), clients: [], network, uplinkNetworks: ['wan'] };
+
+  it('is a network of its own, not the internet', () => {
+    expect(localNetworks(c)).toContain('wg0');
+    expect(pathBetween(INTERNET, net('lan'), c).level).toBe('none');
+    expect(pathBetween(net('wg0'), net('lan'), c).level).toBe('all');
+    expect(pathBetween(net('wg0'), INTERNET, c).level).toBe('all');
+    expect(isolationChecks('lan', 'trusted', c).every((k) => k.status === 'ok')).toBe(true);
+  });
+
+  it('is local without a forwarding to the WAN too: its peers only have private addresses', () => {
+    const lanOnly = cfg(rowsOf(fw).filter(([, type, v]) => !(type === 'forwarding' && v.src === 'wireguard' && v.dest === 'wan')));
+    const peers = cfg([...rowsOf(network), ['@peer', 'wireguard_wg0', { allowed_ips: ['10.14.0.2/32', 'fd14::2/128'] }]]);
+    const remote: AccessContext = { ...c, fw: lanOnly, network: peers };
+    expect(localNetworks(remote)).toContain('wg0');
+    expect(pathBetween(INTERNET, net('lan'), remote).level).toBe('none');
+    // The firewall config alone cannot tell it from a way to the internet.
+    expect(pathBetween(INTERNET, net('lan'), { ...remote, network: undefined }).level).toBe('all');
+  });
+
+  it('keeps a VPN service the internet, whatever it forwards to', () => {
+    // A provider's tunnel, with a forwarding to the WAN ticked by mistake.
+    for (const allowed of [['0.0.0.0/0', '::/0'], ['0.0.0.0/1', '128.0.0.0/1'], ['10.0.0.0/8', '2000::/3']]) {
+      const service = cfg([...rowsOf(network), ['@peer', 'wireguard_wg0', { allowed_ips: allowed, endpoint_host: 'vpn.example.net' }]]);
+      const x: AccessContext = { ...c, network: service };
+      expect(localNetworks(x)).not.toContain('wg0');
+      expect(pathBetween(INTERNET, net('lan'), x).level).toBe('all');
+      expect(pathBetween(INTERNET, THE_ROUTER, x).level).toBe('all');
+    }
+    // A peer switched off does not count.
+    const off = cfg([...rowsOf(network), ['@peer', 'wireguard_wg0', { allowed_ips: ['0.0.0.0/0'], disabled: '1' }]]);
+    expect(pathBetween(INTERNET, net('lan'), { ...c, network: off }).level).toBe('none');
+  });
+
+  it('is the internet when it carries the default route, whatever it forwards to', () => {
+    // Not WireGuard: nothing in the config says what is at the other end.
+    const tun = cfg([...rowsOf(network).filter(([name]) => name !== 'wg0'), ['wg0', 'interface', { proto: 'none', device: 'tun0' }]]);
+    expect(pathBetween(INTERNET, net('lan'), { ...c, network: tun }).level).toBe('none');
+    expect(pathBetween(INTERNET, net('lan'), { ...c, network: tun, uplinkNetworks: ['wan', 'wg0'] }).level).toBe('all');
+  });
+
+  it('names each way in when there are several', () => {
+    const wwan = cfg([
+      ...rowsOf(fw),
+      ['wwan_zone', 'zone', { name: 'wwan', network: ['wwan'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', masq: '1' }],
+      ['@forwarding', 'forwarding', { src: 'wwan', dest: 'lan' }],
+    ]);
+    const why = pathBetween(INTERNET, net('lan'), { ...c, fw: wwan }).why.map((y) => y.text);
+    expect(why).toContain('The internet (WWAN) is allowed to start connections to LAN.');
+    expect(why).toContain('Everything else is blocked: no forwarding from the internet to LAN.');
+    // The reason that leads, and the one the check quotes, is the one that opens it.
+    expect(why[0]).toBe('The internet (WWAN) is allowed to start connections to LAN.');
+    const inbound = isolationChecks('lan', 'trusted', { ...c, fw: wwan }).find((k) => k.id === 'inbound')!;
+    expect(inbound.detail).toBe('The internet (WWAN) is allowed to start connections to LAN. Forward only the ports a service needs.');
   });
 });

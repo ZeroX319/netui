@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks';
-import { useSystemBoard } from '../../api/queries';
+import { Link as PageLink } from 'wouter-preact';
+import { useManagedDevices, useSystemBoard } from '../../api/queries';
 import { NETUI_VERSION, RELEASES_PAGE, useNetuiUpdate } from '../../api/update';
 import { formatDuration } from '../../lib/format';
 import { Banner, Button, Card, Detail, Pill, ToggleRow } from '../../components/ui';
@@ -29,6 +30,8 @@ function UpdateStatus() {
   const board = useSystemBoard();
   const { check, available, checkNow, setAuto } = useNetuiUpdate();
   const [busy, setBusy] = useState(false);
+  // Their netui-agent is updated from the Devices page, once this router runs the new netui.
+  const accessPoints = (useManagedDevices(false).data?.length ?? 0) > 0;
   const ago = check?.checked ? Math.max(0, Math.round((Date.now() - check.checked) / 1000)) : undefined;
 
   return (
@@ -50,6 +53,15 @@ function UpdateStatus() {
                 If opkg answers “Only have … kb available”: it counts netui unpacked (about 1 MB), but the router
                 stores it compressed, in about 200 KB. With at least 300 KB free (<code>df /overlay</code>), run{' '}
                 <code>opkg install --force-space netui.ipk</code>.
+              </p>
+            )}
+            {accessPoints && (
+              <p class="mt-2 text-xs text-muted">
+                Then open{' '}
+                <PageLink href="/devices" class="text-accent hover:underline">
+                  Devices
+                </PageLink>
+                : it offers to update netui-agent on your access points.
               </p>
             )}
           </Banner>

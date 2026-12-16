@@ -83,6 +83,8 @@ export function ruleOwner(s: UciSection): RuleOwner | undefined {
 export interface RuleCtx {
   fw: UciConfig;
   subnets: Subnet[];
+  /** The network config: which zones lead to the internet (a VPN server's does not). */
+  network?: UciConfig;
 }
 
 export function newTrafficRule(network = 'lan'): TrafficRuleDraft {
@@ -122,7 +124,7 @@ export function ruleValues(d: TrafficRuleDraft, ctx: RuleCtx): Record<string, Uc
   const src = d.source === 'network' ? networkMatch(d.srcNetwork, ctx) : { zone: '*', ip: d.source === 'ip' ? d.srcIp : '' };
   const dest =
     d.dest === 'internet'
-      ? { zone: internetZone(ctx.fw), ip: '' }
+      ? { zone: internetZone(ctx.fw, ctx.network), ip: '' }
       : d.dest === 'network'
         ? networkMatch(d.destNetwork, ctx)
         : { zone: '*', ip: d.destIp };
@@ -202,7 +204,7 @@ export function readDraft(s: UciSection, ctx: RuleCtx): TrafficRuleDraft | undef
 
   const destZone = str(s.dest);
   const destIps = list(s.dest_ip);
-  if (destZone === internetZone(ctx.fw) && destIps.length === 0) d.dest = 'internet';
+  if (destZone === internetZone(ctx.fw, ctx.network) && destIps.length === 0) d.dest = 'internet';
   else if (destZone === '*' && destIps.length) {
     d.dest = 'ip';
     d.destIp = destIps.join(' ');

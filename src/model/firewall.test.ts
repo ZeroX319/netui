@@ -152,6 +152,11 @@ describe('port forward editing', () => {
     expect(validatePortForward(pf, subnets)).toEqual({});
   });
 
+  it('starts a new forward from the internet zone it is given', () => {
+    expect(newPortForward().srcZone).toBe('wan');
+    expect(newPortForward('internet').srcZone).toBe('internet');
+  });
+
   it('adds a new forward without empty options', () => {
     const p = { ...newPortForward(), name: 'ssh', protocol: 'tcp', externalPort: '2222', destIp: '10.231.1.50', internalPort: '22' };
     expect(portForwardOps(p, undefined, fixtures.uci.firewall())).toEqual([

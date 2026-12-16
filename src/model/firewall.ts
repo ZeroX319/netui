@@ -147,12 +147,13 @@ export function unblockOps(mac: string, rule: BlockRule, fw: UciConfig): UciOp[]
 
 export type PortForwardDraft = Omit<PortForward, 'section'>;
 
-export function newPortForward(): PortForwardDraft {
+/** `srcZone`: the internet zone (wanZoneName), which is not always called wan. */
+export function newPortForward(srcZone = 'wan'): PortForwardDraft {
   return {
     name: '',
     enabled: true,
     protocol: 'tcp udp',
-    srcZone: 'wan',
+    srcZone,
     externalPort: '',
     srcIp: undefined,
     destZone: 'lan',

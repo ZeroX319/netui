@@ -1,0 +1,38 @@
+{
+  "devices": [
+    {
+      "update": {
+        "state": "running",
+        "started": 1797421422
+      },
+      "mac": "64:70:02:c2:fc:22",
+      "name": "Lab AP",
+      "model": "TP-Link TL-WDR4300 v1",
+      "board_name": "tplink,tl-wdr4300-v1",
+      "ip": "192.168.1.174",
+      "online": true,
+      "hostname": "Lab-AP",
+      "release": "OpenWrt 24.10.8 r29233-443ec4032a",
+      "agent": "0.6.0-r1",
+      "adopted_at": 1796478994,
+      "verified": true,
+      "secure": true,
+      "monitor": false
+    },
+    {
+      "mac": "8c:de:f9:b6:f3:24",
+      "name": "Office AP",
+      "model": "Xiaomi AX3600",
+      "board_name": "xiaomi,ax3600",
+      "ip": "192.168.1.166",
+      "online": true,
+      "hostname": "Office-AP",
+      "release": "OpenWrt 25.12.6 r33311-981c978eff",
+      "agent": "0.6.0-r1",
+      "adopted_at": 1796646234,
+      "verified": true,
+      "secure": true,
+      "monitor": false
+    }
+  ]
+}

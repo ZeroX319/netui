@@ -33,6 +33,29 @@ async function firmwareCard() {
 }
 
 describe('router firmware', () => {
+  it('says which access points need a newer netui-agent before this router\'s firmware changes', async () => {
+    seedFirmware(router, '', checked as FirmwareStatus);
+    // As recorded: netui-agent 0.2.0-dev, whose certificate newer OpenWrt releases here refuse.
+    seedDevices(router, { managed: [recorded.device, { ...recorded.device, mac: '02:00:00:00:00:02', name: 'Hall AP', agent: '0.7.0-r1' }] });
+    const card = await firmwareCard();
+    fireEvent.click(await within(card).findByRole('button', { name: 'Update' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Install the New Build of OpenWrt 25.12.6?' });
+    const note = await within(dialog).findByText(/Office AP runs a netui-agent older than 0\.7\.0/);
+    expect(note.textContent).toContain('this router then cannot reach it');
+    expect(note.textContent).not.toContain('Hall AP');
+    expect(within(dialog).getByRole('link', { name: 'Devices' }).getAttribute('href')).toBe('#/devices');
+  });
+
+  it('has nothing to add when every access point runs a current netui-agent', async () => {
+    seedFirmware(router, '', checked as FirmwareStatus);
+    seedDevices(router, { managed: [{ ...recorded.device, agent: '0.7.0-r1' }] });
+    const card = await firmwareCard();
+    fireEvent.click(await within(card).findByRole('button', { name: 'Update' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Install the New Build of OpenWrt 25.12.6?' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(dialog).queryByText(/netui-agent/)).toBeNull();
+  });
+
   it('checks for updates and offers the new build with the package updates owut found', async () => {
     const card = await firmwareCard();
     expect(within(card).getByText('Not checked for updates yet.')).toBeTruthy();

@@ -4,6 +4,7 @@
 
 import type { UciConfig } from '../api/types';
 import { bool, diffSection, list, sectionsOfType, str, type UciOp } from '../api/uci';
+import { FORCE_MARK } from './contentFilter';
 
 /** Allowed by the stock config so lists hosted there can download; always kept. */
 const REQUIRED_ALLOWED = ['cdn.jsdelivr.net'];
@@ -81,7 +82,8 @@ export function adblockOps(d: AdblockDraft, cfg: UciConfig, filtered: boolean): 
   const keep = list(c?.allowed_domain).filter((x) => REQUIRED_ALLOWED.includes(x));
   const ops = diffSection('adblock-fast', 'config', c, {
     enabled: d.enabled ? '1' : '0',
-    ...(filtered ? { force_dns: '0' } : {}),
+    // Marked so turning the last filter off turns it on again (model/contentFilter.ts).
+    ...(filtered && bool(c?.force_dns, true) ? { force_dns: '0', [FORCE_MARK]: '1' } : {}),
     allowed_domain: [...keep, ...domains(d.allowed).filter((x) => !keep.includes(x))],
     blocked_domain: domains(d.blocked),
   });

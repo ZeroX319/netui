@@ -27,6 +27,7 @@ interface Ctx {
   fw: UciConfig;
   subnets: Subnet[];
   clients: Client[];
+  network?: UciConfig;
 }
 
 type Opts = [string, string][];
@@ -302,8 +303,8 @@ function TrafficRuleForm({ rule, ctx, onClose }: { rule?: TrafficRule; ctx: Ctx;
 }
 
 export function TrafficRulesTab(ctx: Ctx) {
-  const { fw, subnets, clients } = ctx;
-  const rules = useMemo(() => normalizeTrafficRules({ fw, subnets }), [fw, subnets]);
+  const { fw, subnets, clients, network } = ctx;
+  const rules = useMemo(() => normalizeTrafficRules({ fw, subnets, network }), [fw, subnets, network]);
   const [sel, setSel] = useState<string | null>(null);
   const current = rules.find((r) => r.section === sel && r.draft);
 

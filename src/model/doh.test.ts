@@ -38,6 +38,17 @@ describe('DNS over HTTPS', () => {
     expect(dohSwitch(off, d)).toBe(false);
   });
 
+  it('leaves devices their own DNS server while a network has content filtering', () => {
+    const d = normalizeDoh(cfg(), stopped());
+    const on = { ...dohDraft(d), enabled: true };
+    expect(dohOps(on, d, cfg(), stopped(), true)).toEqual([
+      { op: 'set', config: 'https-dns-proxy', section: 'config', values: { force_dns: '0', netui_force_dns: '1' } },
+    ]);
+    const off = cfg();
+    off.config!.force_dns = '0';
+    expect(dohOps(on, d, off, stopped(), true)).toEqual([]);
+  });
+
   it('switches on with nothing to write, or with a new provider', () => {
     const d = normalizeDoh(cfg(), stopped());
     const on = { ...dohDraft(d), enabled: true };

@@ -166,8 +166,10 @@ export function readMultiWan(network: UciConfig, mwan3: UciConfig, wireless?: Uc
   };
 }
 
+/** The zone WAN2 joins: the one called wan, else the one WAN1 is in (a renamed internet zone). */
 export function wanZone(firewall: UciConfig) {
-  return sectionsOfType(firewall, 'zone').find((z) => str(z.name) === 'wan');
+  const zones = sectionsOfType(firewall, 'zone');
+  return zones.find((z) => str(z.name) === 'wan') ?? zones.find((z) => list(z.network).includes(WAN1));
 }
 
 /** Remove WAN2: its port goes back to the LAN, mwan3 stops tracking it. */

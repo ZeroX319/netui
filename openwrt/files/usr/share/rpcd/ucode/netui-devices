@@ -4,7 +4,8 @@
 // this plugin finds pending agents on the LAN, adopts them (a dedicated login
 // on the AP, stored here), relays an allowlisted set of ubus calls to them and
 // mirrors the gateway's WiFi onto them. Requests to APs go over HTTP to their
-// /ubus with uclient-fetch, so nothing stays resident.
+// /ubus with uclient-fetch, so nothing stays resident. It also updates
+// netui-agent on them, over SSH (see "netui-agent updates" below).
 //
 // A device adopted with {monitor: true} is only watched: its login on the AP
 // can read and nothing else (netui-agent-monitor), and this plugin relays it
@@ -112,6 +113,22 @@ const pin_of = (dev) => `${CERTS}/${replace(dev.mac, /:/g, '')}.der`;
 // The watchdog writes nowhere, so popen does not wait for its sleep.
 const BOUNDED = 'bounded() { s=$1; shift; "$@" & p=$!; (sleep "$s"; kill $p) >/dev/null 2>&1 & w=$!; wait $p; r=$?; kill $w 2>/dev/null; return $r; }; ';
 
+// The host to put in the URL for an access point at `ip`, so that its pinned
+// certificate names it. mbedtls from 3.6.8 on takes an address in a URL only
+// for a certificate's IP entry, and an access point's px5g may be unable to
+// write one (see netui-agent's cert_for): its certificate then carries the
+// name 0x<address in hex>, which the resolver reads as the same address and
+// mbedtls as a name. A certificate with neither (made by an older
+// netui-agent) names the address as text, which mbedtls up to 3.6.7 accepts.
+function host_in(pin, ip) {
+	const der = hexenc(readfile(pin) ?? '');
+	const hex = join('', map(split(ip, '.'), (n) => sprintf('%02x', +n)));
+	// Tag 7 (iPAddress) of 4 bytes; tag 2 (dNSName) of the 10 characters.
+	if (index(der, '8704' + hex) < 0 && index(der, '820a' + hexenc('0x' + hex)) >= 0)
+		return '0x' + hex;
+	return ip;
+}
+
 // { status, data } from one JSON-RPC response, or { error, code? }.
 function answer_of(x) {
 	if (type(x?.result) != 'array')
@@ -127,8 +144,9 @@ function post_at(ip, payload, timeout, tls) {
 	const body = sh(`mktemp ${RUN}/req.XXXXXX`);
 	chmod(body, 0600);
 	writefile(body, sprintf('%J', payload));
-	const url = tls ? `https://${ip}/ubus` : `http://${ip}/ubus`;
-	const check = type(tls) == 'string' ? `--ca-certificate=${shellquote(tls)} ` : tls ? '--no-check-certificate ' : '';
+	const pinned = type(tls) == 'string';
+	const url = tls ? `https://${pinned ? host_in(tls, ip) : ip}/ubus` : `http://${ip}/ubus`;
+	const check = pinned ? `--ca-certificate=${shellquote(tls)} ` : tls ? '--no-check-certificate ' : '';
 	const t = timeout ?? 3;
 	const out = sh(`${BOUNDED}bounded ${t * 2 + 3} uclient-fetch -T ${t} -O - ${check}--header='Content-Type: application/json' --post-file=${body} ${shellquote(url)} 2>${body}.err`);
 	const err = readfile(`${body}.err`) ?? '';
@@ -136,9 +154,10 @@ function post_at(ip, payload, timeout, tls) {
 	unlink(`${body}.err`);
 	const r = parse(out);
 	if (r == null) {
-		// Not the pinned certificate, or one that does not name this address.
-		if (type(tls) == 'string' && match(err, /SSL|certificate/i))
-			return { error: 'certificate', tls_failed: true };
+		// Not the pinned certificate, or one that does not name this address
+		// in a form this router's TLS library takes (unnamed).
+		if (pinned && match(err, /SSL|certificate/i))
+			return { error: 'certificate', tls_failed: true, unnamed: !!match(err, /hostname/i) };
 		// Plain HTTP redirected to HTTPS (see PROBE_SH): ask over HTTPS. What
 		// goes over plain HTTP is public (info) or proves itself with the
 		// shared key (cert, prove), so not checking the certificate loses nothing.
@@ -435,8 +454,78 @@ function live_state(ips) {
 	return out;
 }
 
+// --- netui-agent updates ---------------------------------------------------
+// The gateway installs the newest netui-agent on an access point it manages
+// by signing in to it over SSH as root (update-agent.sh), so it also reaches
+// one whose netui-agent it can no longer talk to. One job per device, in the
+// background; list reports it.
+
+const UPDATES = `${RUN}/update`;
+const UPDATE_SH = '/usr/share/netui/update-agent.sh';
+const DOWNLOADS = 'https://msjonker.github.io/netui/download';
+// The access point's SSH host key from the first update: later ones sign in
+// only to a device that has it.
+// (The MAC is what the device said at adoption: only its hex digits go into a
+// path, least of all one that is removed.)
+const mac_hex = (dev) => replace(lc(dev.mac ?? ''), /[^0-9a-f]/g, '');
+const hostkey_of = (dev) => `/etc/netui/hostkeys/${mac_hex(dev)}`;
+const update_dir = (dev) => `${UPDATES}/${mac_hex(dev)}`;
+
+// Where the packages come from: netui's download site, or another copy of it
+// named in /etc/netui/downloads (a network without internet access).
+function download_site() {
+	const own = trim(readfile('/etc/netui/downloads') ?? '');
+	return match(own, /^https?:\/\/[A-Za-z0-9._:\/-]+$/) ? own : DOWNLOADS;
+}
+
+function update_error(dev, job, word, dir) {
+	const last = () => {
+		const lines = filter(split(readfile(`${dir}/log`) ?? '', '\n'), (l) => length(trim(l)) && !match(l, /^netui-agent-is /));
+		return length(lines) ? `: ${substr(lines[-1], 0, 200)}` : '';
+	};
+	switch (word) {
+	case 'client':
+		return "this router has no SSH client that signs in with a password (dropbear's dbclient)";
+	case 'connect':
+		return `could not reach ${dev.name} over SSH at ${job.ip}`;
+	case 'hostkey':
+		return `the device at ${job.ip} does not have the SSH host key ${dev.name} had before; its password was not sent. If ${dev.name} was installed again, forget it and adopt it again`;
+	case 'auth':
+		return `${dev.name} refused the root password netui set (it was changed there, or signing in with a password is off): update netui-agent on it by hand`;
+	case 'download':
+		return `could not download netui-agent from ${job.site}`;
+	case 'checksum':
+		return 'the downloaded netui-agent does not match its checksum (a release may just have come out: try again in a few minutes)';
+	case 'install':
+		return `installing it on ${dev.name} failed${last()}`;
+	}
+	return 'the update stopped before it finished';
+}
+
+// The device's update job: { state: 'running' | 'done' | 'failed', started,
+// error?, from?, version? } or null when none ran since this router started.
+function update_of(dev) {
+	const dir = update_dir(dev);
+	const job = parse(readfile(`${dir}/job.json`));
+	if (!job)
+		return null;
+	const exit = trim(readfile(`${dir}/exit`) ?? '');
+	if (!length(exit)) {
+		const pid = trim(readfile(`${dir}/pid`) ?? '');
+		// Started a moment ago (no pid yet) or still there.
+		if (length(pid) ? access(`/proc/${pid}`) : time() - job.started < 15)
+			return { state: 'running', started: job.started };
+		return { state: 'failed', started: job.started, error: update_error(dev, job, null, dir) };
+	}
+	if (exit == '0')
+		return { state: 'done', started: job.started, from: trim(readfile(`${dir}/from`) ?? ''), version: trim(readfile(`${dir}/version`) ?? '') };
+	return { state: 'failed', started: job.started, error: update_error(dev, job, trim(readfile(`${dir}/error`) ?? ''), dir) };
+}
+
 function public_view(dev, live, ip) {
+	const update = update_of(dev);
 	return {
+		...(update ? { update } : {}),
 		mac: dev.mac,
 		name: dev.name,
 		model: live?.model ?? dev.model,
@@ -501,6 +590,29 @@ function give_key(dev, ip, sid) {
 	save_registry(reg);
 	dev.key = key;
 }
+
+function version_at_least(have, want) {
+	const h = match(have ?? '', /^([0-9]+)\.([0-9]+)\.([0-9]+)/);
+	if (!h)
+		return false;
+	const w = split(want, '.');
+	for (let i = 0; i < 3; i++)
+		if (+h[i + 1] != +w[i])
+			return +h[i + 1] > +w[i];
+	return true;
+}
+
+// The agent version the device reported when last probed (live.json).
+function agent_version(dev) {
+	for (let ip, info in parse(readfile(`${RUN}/live.json`)) ?? {})
+		if (lc(info?.mac ?? '') == dev.mac)
+			return info.agent;
+	return null;
+}
+
+// The first netui-agent whose certificate names the access point's addresses
+// in a form every TLS library version takes (see host_in).
+const AGENT_NAMES = '0.7.0';
 
 // Ask the access point for its HTTPS certificate and pin it if the tag shows
 // it holds this device's key. 'pinned' (restarting: uhttpd restarts to use a
@@ -581,12 +693,23 @@ function open_channel(dev, ip) {
 			return nothing_sent(dev, ip);
 		// A new certificate takes effect when uhttpd has restarted (a few seconds).
 		const tries = p.restarting ? 12 : 1;
+		let r;
 		for (let i = 0; i < tries; i++) {
 			if (i)
 				sleep(1000);
-			const r = ubus_at(ip, NULL_SID, 'session', 'login', { username: AP_LOGIN, password: dev.password }, null, tls);
+			r = ubus_at(ip, NULL_SID, 'session', 'login', { username: AP_LOGIN, password: dev.password }, null, tls);
 			if (!r.tls_failed && r.error != 'unreachable')
 				return finish_login(dev, ip, tls, r);
+		}
+		// Its certificate is the pinned one, but names the address only the
+		// way older netui-agents wrote it, which this router's TLS library no
+		// longer takes (see host_in). The relay does not reach it until its
+		// netui-agent is updated (the update method does, over SSH): say so.
+		if (r.unnamed) {
+			const agent = agent_version(dev);
+			if (agent && !version_at_least(agent, AGENT_NAMES))
+				return { error: `this router's OpenWrt no longer accepts the certificate netui-agent ${agent} made on ${dev.name}: update netui-agent on it to ${AGENT_NAMES} or later (Devices page)`, ip };
+			return { error: `could not open a secure connection to ${dev.name} at ${ip}: its certificate does not name that address`, ip };
 		}
 		return { error: `could not open a secure connection to ${dev.name} at ${ip}`, ip };
 	}
@@ -634,25 +757,6 @@ function readable_for(dev, object, method) {
 // would log in again. Answered here as ubus "method not found" (3) instead.
 const SINCE = { 'netui.agent': { bridge: '0.5.1' } };
 const STATUS_METHOD_NOT_FOUND = 3;
-
-function version_at_least(have, want) {
-	const h = match(have ?? '', /^([0-9]+)\.([0-9]+)\.([0-9]+)/);
-	if (!h)
-		return false;
-	const w = split(want, '.');
-	for (let i = 0; i < 3; i++)
-		if (+h[i + 1] != +w[i])
-			return +h[i + 1] > +w[i];
-	return true;
-}
-
-// The agent version the device reported when last probed (live.json).
-function agent_version(dev) {
-	for (let ip, info in parse(readfile(`${RUN}/live.json`)) ?? {})
-		if (lc(info?.mac ?? '') == dev.mac)
-			return info.agent;
-	return null;
-}
 
 function too_old(dev, object, method) {
 	const min = SINCE[object]?.[method];
@@ -1251,8 +1355,11 @@ const methods = {
 			reg.devices[dev.mac] = dev;
 			save_registry(reg);
 			set_found(dev.mac, a.ip);
-			// A certificate pinned for an earlier adoption of this device is not its now.
+			// A certificate pinned for an earlier adoption of this device is not its now,
+			// nor the SSH host key kept from an update.
 			unlink(pin_of(dev));
+			if (length(mac_hex(dev)) == 12)
+				unlink(hostkey_of(dev));
 			return { device: public_view(dev, info.data, a.ip) };
 		}
 	},
@@ -1280,6 +1387,10 @@ const methods = {
 			else
 				relay(dev, 'netui.agent', 'release', {});
 			unlink(pin_of(dev));
+			if (length(mac_hex(dev)) == 12) {
+				unlink(hostkey_of(dev));
+				system(`rm -rf ${shellquote(update_dir(dev))}`);
+			}
 			delete reg.devices[dev.mac];
 			save_registry(reg);
 			const s = sessions();
@@ -1359,6 +1470,43 @@ const methods = {
 			save_registry(reg);
 			// A monitored one keeps its own hostname.
 			return dev.monitor ? { result: true } : sync_wifi(dev);
+		}
+	},
+
+	// Install the newest netui-agent on an access point (see update-agent.sh).
+	// Its root password goes only to an address where the device proved it
+	// holds the access point's key (or, without one, answers with its MAC).
+	update: {
+		args: { mac: 'mac' },
+		call: function(request) {
+			const dev = load_registry().devices[request.args.mac];
+			if (!dev || length(mac_hex(dev)) != 12)
+				return { error: 'unknown device' };
+			if (dev.monitor)
+				return { error: 'it is monitored only: update netui-agent on the device itself' };
+			if (!length(dev.root_password))
+				return { error: 'netui has no root password for it: update netui-agent on the device itself' };
+			if (update_of(dev)?.state == 'running')
+				return { error: 'its update is already running' };
+			let ip = null;
+			for (let neighbors in [false, true])
+				for (let c in candidates(dev, neighbors))
+					if (!ip && (dev.key ? proves(dev, c)
+						: lc(ubus_at(c, NULL_SID, 'netui.agent', 'info', {}).data?.mac ?? '') == dev.mac))
+						ip = c;
+			if (!ip)
+				return { error: `${dev.name} did not answer as itself at any of its addresses; nothing was sent to it` };
+			const dir = update_dir(dev), site = download_site();
+			system(`rm -rf ${shellquote(dir)}`);
+			mkdir(RUN, 0700);
+			mkdir(UPDATES, 0700);
+			mkdir(dir, 0700);
+			writefile(`${dir}/pw`, '');
+			chmod(`${dir}/pw`, 0600);
+			writefile(`${dir}/pw`, dev.root_password);
+			writefile(`${dir}/job.json`, sprintf('%J', { started: time(), ip, site }));
+			system(`nice -n 10 /bin/sh ${UPDATE_SH} ${shellquote(dir)} ${shellquote(ip)} ${shellquote(site)} ${shellquote(hostkey_of(dev))} </dev/null >/dev/null 2>&1 &`);
+			return { result: true };
 		}
 	},
 

@@ -3,7 +3,9 @@ import type { ManagedDeviceList, PendingDeviceList, SyncResult, UciConfig } from
 import listJson from '../../test/fixtures/ubus/bench-v2/netui.devices.list.json';
 import discoverJson from '../../test/fixtures/ubus/bench-v2/netui.devices.discover.json';
 import syncJson from '../../test/fixtures/ubus/bench-v2/netui.devices.sync.json';
-import { agentAtLeast, apAddressKind, firmwareVersion, hostnameFor, reserveApOps, sortDevices, suggestedName } from './devices';
+import { agentAtLeast, apAddressKind, firmwareVersion, hostnameFor, olderAgents, reserveApOps, sortDevices, suggestedName } from './devices';
+import updatingJson from '../../test/fixtures/ubus/bench-v2/netui.devices.list.agent-updating.json';
+import updatedJson from '../../test/fixtures/ubus/bench-v2/netui.devices.list.agent-updated.json';
 
 // Plain assignments: tsc checks the recordings against the types.
 const list: ManagedDeviceList = listJson;
@@ -79,5 +81,29 @@ describe("an access point's agent and address", () => {
     expect(() => reserveApOps(mac, '192.168.1.174', 'Lab AP', dhcp({ h1: { mac: ['AA:BB:CC:DD:EE:FF'], name: 'nas', ip: '192.168.1.174' } }))).toThrow(
       '192.168.1.174 is already reserved for nas.',
     );
+  });
+});
+
+describe('olderAgents', () => {
+  // Recorded on the bench while the gateway updated the Lab AP's netui-agent
+  // from 0.6.0 to 0.6.2; the Office AP still ran 0.6.0.
+  // (A cast: JSON gives `state` as a string, not as one of its three values. Everything else checked without it.)
+  const updating = updatingJson as ManagedDeviceList;
+  const updated = updatedJson as ManagedDeviceList;
+  const names = (l: ManagedDeviceList, min: string) => olderAgents(l.devices, min).map((d) => d.name);
+
+  it('lists the access points that run an older netui-agent', () => {
+    expect(names(updating, '0.6.2')).toEqual(['Lab AP', 'Office AP']);
+    expect(names(updating, '0.6.0')).toEqual([]);
+  });
+
+  it('leaves out one just updated, also while its rpcd restarts and it reports no version', () => {
+    expect(updated.devices[0]).toMatchObject({ online: false, agent: null, update: { state: 'done', from: '0.6.0-r1', version: '0.6.2-r1' } });
+    expect(names(updated, '0.6.2')).toEqual(['Office AP']);
+  });
+
+  it('cannot tell for a device that reports no version', () => {
+    expect(olderAgents([{ ...updating.devices[1]!, online: false, agent: null }], '0.6.2')).toEqual([]);
+    expect(olderAgents([{ ...updating.devices[1]!, agent: 'dev' }], '0.6.2')).toEqual([]);
   });
 });

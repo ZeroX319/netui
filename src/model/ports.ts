@@ -179,7 +179,7 @@ export function normalizeSwitch(
   });
 
   const wanIfaces = new Map<string, string[]>();
-  for (const i of ifaces.filter((x) => wanNetworks(firewall).has(x['.name']))) {
+  for (const i of ifaces.filter((x) => wanNetworks(firewall, network).has(x['.name']))) {
     const dev = (str(i.device) ?? '').replace(/\.\d+$/, '');
     wanIfaces.set(dev, [...(wanIfaces.get(dev) ?? []), i['.name']]);
   }

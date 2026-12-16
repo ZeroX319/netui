@@ -568,3 +568,64 @@ describe('access point ports in the drawer', () => {
     expect(within(drawer).getByRole('link', { name: 'Manage Ports' }).getAttribute('href')).toContain(`/settings/ports/${recorded.device.mac}`);
   });
 });
+
+describe('an older netui-agent', () => {
+  // As recorded the access point runs 0.2.0-dev, older than any netui since.
+  const banner = () => screen.findByText(/runs an older netui-agent than this router's netui/);
+
+  it('is updated from the Devices page: the gateway installs the newest one', async () => {
+    seedDevices(router, { managed: [recorded.device] });
+    renderApp('#/devices');
+    const note = (await banner()).closest('[role="status"]') as HTMLElement;
+    expect(note.textContent).toContain('Office AP runs an older netui-agent');
+    // Older than the first one whose certificate newer OpenWrt releases accept.
+    expect(note.textContent).toContain('update it before this router’s firmware');
+    fireEvent.click(within(note).getByRole('button', { name: 'Update netui-agent' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Update netui-agent on Office AP?' });
+    expect(dialog.textContent).toContain('over SSH with the root password netui set there');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Update' }));
+    await waitFor(() => expect(calls('update')).toEqual([{ mac: recorded.device.mac }]));
+    expect(await screen.findByText(/Updating netui-agent on Office AP/)).toBeTruthy();
+    // Done by the next list: nothing left to say.
+    await waitFor(() => expect(screen.queryByText(/older netui-agent|Updating netui-agent/)).toBeNull(), { timeout: 8000 });
+  });
+
+  it('says why an update failed and offers it again', async () => {
+    seedDevices(router, { managed: [recorded.device], agentUpdate: { error: 'could not reach Office AP over SSH at 192.168.1.166' } });
+    renderApp('#/devices');
+    const note = (await banner()).closest('[role="status"]') as HTMLElement;
+    fireEvent.click(within(note).getByRole('button', { name: 'Update netui-agent' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Update' }));
+    expect(await screen.findByText('Office AP: could not reach Office AP over SSH at 192.168.1.166.', undefined, { timeout: 8000 })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeTruthy();
+  });
+
+  it('leaves a monitored access point to its owner', async () => {
+    seedDevices(router, { managed: [{ ...recorded.device, monitor: true }] });
+    renderApp('#/devices');
+    const note = (await banner()).closest('[role="status"]') as HTMLElement;
+    expect(note.textContent).toContain('Office AP is monitored only: update netui-agent on it yourself.');
+    expect(within(note).queryByRole('button')).toBeNull();
+  });
+
+  it('says nothing when the agents are current, offline, or just updated', async () => {
+    seedDevices(router, {
+      managed: [
+        { ...recorded.device, agent: '99.0.0-r1' },
+        { ...recorded.device, mac: '02:00:00:00:00:02', name: 'Hall AP', online: false, agent: undefined },
+        { ...recorded.device, mac: '02:00:00:00:00:03', name: 'Attic AP', update: { state: 'done', started: 1, from: '0.2.0', version: '99.0.0-r1' } },
+      ],
+    });
+    renderApp('#/devices');
+    await screen.findByText('Attic AP');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(/older netui-agent/)).toBeNull();
+  });
+
+  it('is offered in the access point\'s own panel too', async () => {
+    seedDevices(router, { managed: [recorded.device] });
+    renderApp(`#/devices/${recorded.device.mac}`);
+    const drawer = await screen.findByRole('complementary', { name: 'Office AP' });
+    expect(await within(drawer).findByRole('button', { name: 'Update netui-agent' })).toBeTruthy();
+  });
+});

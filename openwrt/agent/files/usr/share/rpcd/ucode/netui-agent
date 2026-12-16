@@ -113,24 +113,58 @@ function https_files() {
 	return { cert: c.cert ?? '/etc/uhttpd.crt', key: c.key ?? '/etc/uhttpd.key' };
 }
 
-// Make uhttpd's certificate name exactly these addresses (one name each:
-// px5g takes one per -addext). Returns true when it was replaced, and
-// uhttpd restarts to use it; false when it already did; null on failure.
+// An IPv4 address as eight hex digits ("c0a80106").
+function ip_hex(ip) {
+	return join('', map(split(ip, '.'), (n) => sprintf('%02x', +n)));
+}
+
+// The way cert_for names addresses. A certificate made another way (by an
+// earlier netui-agent) is made again.
+const CERT_NAMES = 2;
+
+// Make uhttpd's certificate name exactly these addresses, in the forms the
+// gateway's TLS library (mbedtls, through uclient-fetch) takes for a URL with
+// an IP address in it:
+// - IP:<address>, the standard form. From 3.6.8 on mbedtls accepts only this
+//   one for an address. px5g 11 and older (OpenWrt 24.10, 25.12 up to
+//   25.12.6) write it as 16 bytes for an IPv4 address, which matches nothing:
+//   checked in the result.
+// - where px5g gets that wrong, DNS:0x<address in hex> instead: the gateway
+//   then connects to https://0x<hex>/ (the same address to the resolver, a
+//   name to mbedtls).
+// - DNS:<address>, which mbedtls up to 3.6.7 accepts for the address, for a
+//   gateway whose netui only knows that form.
+// One name per -addext, as px5g wants them. Returns true when it was replaced,
+// and uhttpd restarts to use it; false when it already did; null on failure.
 function cert_for(files, ips) {
 	const want = join(' ', sort([...ips]));
 	const state = json(readfile(CERT_STATE) ?? 'null');
-	if (state?.ips == want && access(files.cert))
+	if (state?.ips == want && state?.names == CERT_NAMES && access(files.cert))
 		return false;
-	let cmd = `px5g selfsigned -der -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:P-256 ` +
-		`-keyout ${shellquote(files.key + '.new')} -out ${shellquote(files.cert + '.new')} ` +
-		`-subj /CN=netui-ap -addext extendedKeyUsage=serverAuth`;
-	for (let ip in ips)
-		cmd += ` -addext subjectAltName=DNS:${ip}`;
-	if (system(`${cmd} >/dev/null 2>&1`) != 0 || !access(files.cert + '.new'))
+	const crt = files.cert + '.new', key = files.key + '.new';
+	const make = (standard) => {
+		let cmd = `px5g selfsigned -der -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:P-256 ` +
+			`-keyout ${shellquote(key)} -out ${shellquote(crt)} ` +
+			`-subj /CN=netui-ap -addext extendedKeyUsage=serverAuth`;
+		for (let ip in ips)
+			cmd += ` -addext subjectAltName=DNS:${ip} -addext subjectAltName=` + (standard ? `IP:${ip}` : `DNS:0x${ip_hex(ip)}`);
+		unlink(crt);
+		if (system(`${cmd} >/dev/null 2>&1`) != 0 || !access(crt))
+			return false;
+		if (!standard)
+			return true;
+		// Tag 7 (iPAddress) of 4 bytes, then the address.
+		const der = hexenc(readfile(crt) ?? '');
+		return !length(filter(ips, (ip) => index(der, '8704' + ip_hex(ip)) < 0));
+	};
+	if (!make(true) && !make(false)) {
+		unlink(crt);
+		unlink(key);
 		return null;
-	chmod(files.key + '.new', 0600);
-	system(`mv ${shellquote(files.key + '.new')} ${shellquote(files.key)} && mv ${shellquote(files.cert + '.new')} ${shellquote(files.cert)}`);
-	writefile(CERT_STATE, sprintf('%J\n', { ips: want }));
+	}
+	chmod(key, 0600);
+	system(`mv ${shellquote(key)} ${shellquote(files.key)} && mv ${shellquote(crt)} ${shellquote(files.cert)}`);
+	writefile(CERT_STATE, sprintf('%J\n', { ips: want, names: CERT_NAMES }));
 	// After this reply: the restart drops the connection it travels on.
 	system('(sleep 1; /etc/init.d/uhttpd restart) >/dev/null 2>&1 &');
 	return true;

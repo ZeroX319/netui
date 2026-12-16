@@ -42,6 +42,12 @@ export interface ApplyPlan {
   reconnect?: string[];
   /** Ways this device may lose the router for good, warned about in the review. */
   cutoff?: string[];
+  /**
+   * Packages whose follow-up step (api/services.ts) this change does not need:
+   * the service's own reload picks it up (ad blocking's force DNS, say, where
+   * the step would download every block list again).
+   */
+  quiet?: readonly string[];
 }
 
 /** Rollback window when the user may have to reconnect this device by hand (model/reconnect.ts). */
