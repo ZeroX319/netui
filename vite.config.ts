@@ -35,11 +35,17 @@ const csp = (): Plugin => ({
 // common chunk that loads up front anyway and compresses worse (+2 KB).
 // A module missing here still works; it just loads with the entry.
 const LAZY =
-  /src\/(features\/(diagnostics|setup|system|vpn|routing|health|people|history|topology|insights|firewall)\/|features\/dashboard\/HealthBanner\.tsx|model\/(health|healthHooks|people|history|diagnostics|vpnClient|tailscale|tunnel|addons|backup|doh|routing|system|vpn|reconnect|forceDns|dnsLocal|offloadBypasses|bufferbloat|topologyUplinks|wanChoice|multiwanEdit)\.ts|api\/(diagnostics|tailscale|tunnel|backup)\.ts|lib\/ouiFull\.ts|components\/(AddonDialog|AddonsList)\.tsx|features\/networks\/ApPortsView\.tsx|features\/devices\/AgentUpdates\.tsx|features\/internet\/(SpeedTest|Offload|MultiWanDrawer|Wan2)\.tsx|features\/clients\/DeviceWan\.tsx|api\/ssh\.ts|model\/ssh\.ts|app\/searchIndex\.ts|model\/(access|accessHooks)\.ts|components\/(AccessDiagram|accessNodes)\.tsx|features\/clients\/AccessTab\.tsx)/;
+  /src\/(features\/(diagnostics|setup|system|vpn|routing|health|people|history|topology|insights|firewall)\/|features\/dashboard\/HealthBanner\.tsx|model\/(health|healthHooks|people|history|diagnostics|vpnClient|tailscale|tunnel|addons|backup|doh|routing|system|vpn|reconnect|forceDns|dnsLocal|offloadBypasses|bufferbloat|topologyUplinks|wanChoice|multiwanEdit)\.ts|api\/(diagnostics|tailscale|tunnel|backup)\.ts|lib\/ouiFull\.ts|components\/(AddonDialog|AddonsList)\.tsx|features\/networks\/ApPortsView\.tsx|features\/devices\/(AgentUpdates|SshKey)\.tsx|features\/internet\/(SpeedTest|Offload|MultiWanDrawer|Wan2)\.tsx|features\/clients\/DeviceWan\.tsx|api\/ssh\.ts|model\/ssh\.ts|app\/searchIndex\.ts|model\/(access|accessHooks)\.ts|components\/(AccessDiagram|accessNodes)\.tsx|features\/clients\/AccessTab\.tsx)/;
 
 // The demo build's simulated router (src/demo and the fixtures it reads):
 // its own chunk, so the entry does not carry ~45 KB of fixtures.
 const DEMO = /src\/demo\/|test\/fixtures\//;
+
+// Tests expect US English dates and numbers ("Nov 14, 2026", "16,293"); the
+// UI itself formats in the browser's locale. Node takes its default locale
+// from the environment at startup, so set it here, before Vitest forks its
+// workers, whatever the machine's locale (issue #23).
+if (process.env.VITEST) process.env.LC_ALL = 'en_US.UTF-8';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');

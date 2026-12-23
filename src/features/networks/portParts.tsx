@@ -10,6 +10,7 @@ import { inUse, sameProfile } from '../../model/ports';
 import { useDraft } from '../../lib/useDraft';
 import { Drawer } from '../../components/overlay';
 import { IconEthernet } from '../../components/icons';
+import { RateText, usePortRate } from '../../components/PortTile';
 import { Banner, Button, Detail, Dot, Field, FormSection, Pill, Segmented, cx } from '../../components/ui';
 import { vlanColor, vlanLabel } from '../../components/vlanStyle';
 
@@ -57,17 +58,26 @@ function taggedSummary(sw: Switch, vids: number[], p: PortProfile) {
   );
 }
 
+/** A port's live download/upload (this router's ports only: an access point's counters are not polled). */
+function LiveRate({ p, class: className }: { p: ViewPort; class?: string }) {
+  const r = usePortRate(p);
+  return p.carrier && r ? <RateText rate={r} class={className} /> : null;
+}
+
 /** Front panel: one tile per port, colored by its native network. */
 export function PortPanel({
   sw,
   ports,
   selected,
   onSelect,
+  live,
 }: {
   sw: Switch;
   ports: ViewPort[];
   selected: string | null;
   onSelect: (p: string) => void;
+  /** Show each port's live rate (this router's own ports). */
+  live?: boolean;
 }) {
   return (
     <ul class="flex flex-wrap gap-2" aria-label="Port panel">
@@ -96,6 +106,11 @@ export function PortPanel({
                 <span class="font-medium">{p.role === 'wan' ? (p.wanLabel ?? 'WAN') : p.name}</span>
                 {p.uplink && <span class="text-[9px] leading-none uppercase">Uplink</span>}
               </span>
+              {live && (
+                <span class="flex h-4 items-center justify-center bg-surface text-[10px] text-muted">
+                  <LiveRate p={p} />
+                </span>
+              )}
               <span
                 class="h-1.5"
                 style={{ background: p.role === 'lan' && native !== undefined ? vlanColor(sw, native) : 'transparent' }}
@@ -131,12 +146,15 @@ export function PortTable({
   vids,
   selected,
   onSelect,
+  live,
 }: {
   sw: Switch;
   ports: ViewPort[];
   vids: number[];
   selected: string | null;
   onSelect: (p: string) => void;
+  /** Add a Traffic column with each port's live rate (this router's own ports). */
+  live?: boolean;
 }) {
   return (
     <div class="overflow-x-auto">
@@ -145,6 +163,7 @@ export function PortTable({
           <tr>
             <th>Port</th>
             <th>Link</th>
+            {live && <th>Traffic</th>}
             <th>Native network</th>
             <th>Tagged VLANs</th>
           </tr>
@@ -164,6 +183,11 @@ export function PortTable({
                   <Dot tone={p.carrier ? 'ok' : 'neutral'} /> {speedLabel(p)}
                 </span>
               </td>
+              {live && (
+                <td>
+                  <LiveRate p={p} />
+                </td>
+              )}
               <td>
                 {p.role === 'wan' ? (
                   <Pill tone="accent">Internet</Pill>

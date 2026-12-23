@@ -43,6 +43,11 @@ export interface WiredLink {
   age: number;
   /** On a port of this adopted access point. */
   ap?: { mac: string; name: string };
+  /**
+   * The only device heard on this router's port: the port's counters are its
+   * traffic. Not for swconfig VLAN devices ("eth0.1"), which carry a whole VLAN.
+   */
+  alone?: boolean;
 }
 
 /**
@@ -132,6 +137,11 @@ export interface ClientSources {
   wifiPorts?: { ap: Set<string>; mesh: Set<string> };
   /** Adopted access points; a device on a port one of them is on may be its WiFi station (see placeBehindAps). */
   aps?: ApBridge[];
+  /**
+   * Ports without a link now. The bridge remembers a device for five minutes
+   * after its cable was pulled; on a port with no link nothing is there.
+   */
+  noLink?: Set<string>;
 }
 
 /** The bridge forgets a silent device after 300 s; never trust an entry older than that. */
@@ -245,9 +255,15 @@ export function mergeClients(src: ClientSources): Client[] {
       const a = apByMac.get(h.mac.toLowerCase());
       if (a && h.age <= BRIDGE_FRESH_S) apsOn.set(h.port, [...(apsOn.get(h.port) ?? []), a]);
     }
+    // Devices heard on each port lately (once each, whatever the VLAN).
+    const heard = new Map<string, Set<string>>();
+    for (const h of src.bridge) {
+      if (h.age > BRIDGE_FRESH_S) continue;
+      heard.set(h.port, (heard.get(h.port) ?? new Set()).add(h.mac.toLowerCase()));
+    }
     const seen = new Map<Client, BridgeHost>();
     for (const h of src.bridge) {
-      if (h.age > BRIDGE_FRESH_S || ap.has(h.port)) continue;
+      if (h.age > BRIDGE_FRESH_S || ap.has(h.port) || src.noLink?.has(h.port)) continue;
       const c = byMac.get(normalizeMac(h.mac) ?? '');
       // The table also lists routers and switches that hold no lease; only
       // devices already known from another source become clients.
@@ -257,7 +273,11 @@ export function mergeClients(src: ClientSources): Client[] {
     }
     for (const [c, h] of seen) {
       const behind = apsOn.get(h.port);
-      const link = behind ? placeBehindAps(c, h, mesh.has(h.port), behind, skip) : { port: h.port, mesh: mesh.has(h.port), age: h.age };
+      const isMesh = mesh.has(h.port);
+      const alone = !isMesh && !h.port.includes('.') && heard.get(h.port)?.size === 1;
+      const link = behind
+        ? placeBehindAps(c, h, isMesh, behind, skip)
+        : { port: h.port, mesh: isMesh, age: h.age, ...(alone && { alone }) };
       if (link) c.wired = link;
     }
     for (const c of byMac.values()) c.bridgeKnown = true;

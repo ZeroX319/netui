@@ -260,7 +260,7 @@ check(length(mon) == 32, 'the gateway can log in with it');
 check(may(mon, 'system', 'info') && may(mon, 'iwinfo', 'assoclist') && may(mon, 'uci', 'get'), 'and read');
 let writes = [];
 for (let c in [['uci', 'set'], ['uci', 'apply'], ['system', 'reboot'], ['hostapd.phy0-ap0', 'del_client'], ['netui.agent', 'restore'],
-	['netui.agent', 'set_key'], ['netui.agent', 'adopt'], ['netui.agent', 'adopt_monitor'], ['netui.firmware', 'upgrade'], ['netui.packages', 'install']])
+	['netui.agent', 'set_key'], ['netui.agent', 'ssh_key'], ['netui.agent', 'adopt'], ['netui.agent', 'adopt_monitor'], ['netui.firmware', 'upgrade'], ['netui.packages', 'install']])
 	if (may(mon, c[0], c[1]))
 		push(writes, join('.', c));
 check(!length(writes), 'but change nothing', join(', ', writes));
@@ -308,6 +308,182 @@ const OPT = 'restrict,from="192.0.2.0/24" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH
 const ak_before = readfile(AK), db_before = readfile('/etc/config/dropbear');
 const pw = (on) => sh(`uci set dropbear.@dropbear[0].PasswordAuth=${on} && uci commit dropbear`);
 mkdir('/etc/dropbear', 0o700);
+
+// --- The gateway's SSH key on an access point --------------------------------
+// netui-agent adds it to root's authorized keys for the gateway's updates
+// (netui.agent ssh_key): only for a caller that holds the access point's key,
+// only an Ed25519 public key, as one marked line; every other line stays.
+
+const GK = '/usr/libexec/netui-agent/gateway-key';
+const G1 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGdhdGV3YXkta2V5LW9uZS1mb3ItdGhlLWNoZWNrcy0x';
+const G2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGdhdGV3YXkta2V5LXR3by1mb3ItdGhlLWNoZWNrcy0y';
+const NONCE = 'n1234567890abcdef';
+const sha = (text) => {
+	writefile('/tmp/netui-check.hash', text);
+	const out = substr(sh('sha256sum </tmp/netui-check.hash'), 0, 64);
+	unlink('/tmp/netui-check.hash');
+	return out;
+};
+const seal = (label, key, text) => sha(`${label}:${key}:${sha(`${label}:${key}:${text}`)}`);
+const ssh_key = (key, sealed, nonce) => conn.call('netui.agent', 'ssh_key',
+	{ key, nonce: nonce ?? NONCE, tag: seal('netui-ssh', KEY, `${nonce ?? NONCE}:${sealed ?? key}`) });
+// "-rw-------" and the like (no stat here).
+const mode = (f) => substr(sh(`ls -ld ${f}`), 0, 10);
+const MINE = `# my keys\n${K1}\n${OPT}\n`;
+const hk_own = join(' ', slice(split(sh("dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | grep '^ssh-'"), ' '), 0, 2));
+// The SSH server run.sh started in this container (a router has its own,
+// which stays): stopped and started around the check that needs none.
+const TEST_SSHD = '/var/run/netui-test-dropbear.pid';
+const adopted_with = (more) => writefile('/etc/netui-agent/adopted.json',
+	sprintf('%J', { gateway: '02:4e:55:00:00:fe', username: 'netui_gw', ...more }));
+
+writefile(AK, MINE);
+unlink('/etc/netui-agent/adopted.json');
+check(ssh_key(G1)?.error == 'not managed', 'ssh_key: not on a router no gateway adopted');
+adopted_with({ key: KEY, monitor: true });
+check(ssh_key(G1)?.error == 'not managed', 'nor on one that is only monitored');
+adopted_with({});
+check(ssh_key(G1)?.error == 'no key', 'nor on one adopted without a key to seal with');
+// A key the gateway's login set itself is no proof of more than that login.
+check(conn.call('netui.agent', 'set_key', { key: KEY })?.result === true && json(readfile('/etc/netui-agent/adopted.json'))?.key == KEY &&
+	ssh_key(G1)?.error == 'no key', "nor with a key the gateway's login set itself (set_key): its session could have");
+check(readfile(AK) == MINE, 'the file is as it was', readfile(AK));
+adopted_with({ key: KEY });
+if (readfile(TEST_SSHD)) {
+	system(`kill $(cat ${TEST_SSHD}); sleep 1`);
+	check(ssh_key(G1)?.error == 'no ssh' && readfile(AK) == MINE, 'nor where dropbear is not what answers SSH', readfile(AK));
+	// Someone else's process by that name, with a host key of its own choosing, is not it.
+	system('cp /usr/sbin/dropbear /tmp/dropbear; dropbearkey -t ed25519 -f /tmp/netui-check.hostkey >/dev/null 2>&1; /tmp/dropbear -p 127.0.0.1:2298 -r /tmp/netui-check.hostkey -P /tmp/netui-check-dropbear.pid; sleep 1');
+	const impostor = trim(readfile('/tmp/netui-check-dropbear.pid') ?? '');
+	check(length(impostor) && index(sh('pidof dropbear'), impostor) >= 0 && sh(`readlink /proc/${impostor}/exe`) == '/tmp/dropbear',
+		'(another program runs under the name dropbear, with a host key of its own)', sh('pidof dropbear'));
+	check(ssh_key(G1)?.error == 'no ssh' && system(`${GK} hostkeys >/dev/null`) == 3, 'and another program that calls itself dropbear does not count');
+	system('kill $(cat /tmp/netui-check-dropbear.pid); rm -f /tmp/dropbear /tmp/netui-check.hostkey /tmp/netui-check-dropbear.pid');
+	system(`dropbear -p 127.0.0.1:2299 -r /etc/dropbear/dropbear_ed25519_host_key -P ${TEST_SSHD}; sleep 1`);
+}
+r = conn.call('netui.agent', 'ssh_key', { key: G1, nonce: NONCE, tag: sha('a guess') });
+check(r?.error == 'wrong tag', 'a caller without the access point\'s key plants no SSH key', sprintf('%J', r));
+check(ssh_key(G2, G1)?.error == 'wrong tag', 'nor one that changes the SSH key under a seal made for another');
+check(conn.call('netui.agent', 'ssh_key', { key: G1, nonce: 'n1234567890abcdeX', tag: seal('netui-ssh', KEY, `${NONCE}:${G1}`) })?.error == 'wrong tag',
+	'or the nonce');
+let odd = [];
+for (let k in [K2, OPT, `${G1} comment`, `${G1}\n${G2}`, substr(G1, 0, 79), `${G1}A`, `command="sh" ${G1}`])
+	if (ssh_key(k)?.error != 'invalid arguments')
+		push(odd, k);
+check(!length(odd), 'it takes one bare Ed25519 public key and nothing else', join(' | ', odd));
+check(readfile(AK) == MINE, 'and none of that touched the file', readfile(AK));
+
+r = ssh_key(G1);
+check(r?.result === true, 'ssh_key adds the gateway\'s key', sprintf('%J', r));
+check(readfile(AK) == `${MINE}${G1} netui-gateway\n`, 'as one marked line after the others, which stay as they are', readfile(AK));
+check(mode(AK) == '-rw-------', 'in a file only root reads', mode(AK));
+check(type(r?.hostkeys) == 'array' && index(r.hostkeys, hk_own) >= 0, 'and names this router\'s SSH host keys', sprintf('%J', r?.hostkeys));
+check(r?.tag == seal('netui-hostkeys', KEY, `${NONCE}:${join('\n', r?.hostkeys ?? [])}`), 'sealed with the access point\'s key and the caller\'s nonce');
+const ino = sh(`ls -i ${AK}`);
+check(ssh_key(G1)?.result === true && sh(`ls -i ${AK}`) == ino, 'the same key again leaves the file as it is');
+check(ssh_key(G2)?.result === true && readfile(AK) == `${MINE}${G2} netui-gateway\n`, 'another gateway key takes its place', readfile(AK));
+check(!length(sh(`ls ${AK}.* 2>/dev/null`)), 'no temporary file is left');
+
+// What takes it out again: release (forget), restore.sh, removing the package.
+check(conn.call('netui.agent', 'release', {})?.result === true && readfile(AK) == MINE, 'release takes the gateway\'s key out and nothing else', readfile(AK));
+writefile(AK, `${G1} netui-gateway\n`);
+check(system(`${GK} remove`) == 0 && readfile(AK) == null, 'a file that held nothing else goes with it');
+check(system(`${GK} remove`) == 0 && readfile(AK) == null, 'and removing it twice is fine');
+check(system(`${GK} set '${K2}'`) == 2 && system(`${GK} set '${G1} x'`) == 2 && system(`${GK} set`) == 2 && readfile(AK) == null, 'gateway-key set takes a bare Ed25519 key only');
+check(system(`${GK} set '${G1}'`) == 0 && readfile(AK) == `${G1} netui-gateway\n` && mode(AK) == '-rw-------', 'and makes the file where there was none');
+// A line someone added by hand, with what an editor on another system leaves at its end.
+writefile(AK, `${MINE}${G1} netui-gateway\r\n`);
+check(system(`${GK} set '${G2}'`) == 0 && readfile(AK) == `${MINE}${G2} netui-gateway\n`, "the gateway's line is known with a carriage return after it too", readfile(AK));
+writefile(AK, `${G1} netui-gateway\n`);
+
+// A file that could not be written out whole (a full disk) never replaces
+// the keys someone signs in with: here a grep that writes one line and stops.
+mkdir('/tmp/netui-shim');
+writefile('/tmp/netui-shim/grep', '#!/bin/sh\ncase "$1" in -v) /bin/grep "$@" | head -n 1 ;; *) exec /bin/grep "$@" ;; esac\n');
+system('chmod +x /tmp/netui-shim/grep');
+writefile(AK, `${MINE}${G1} netui-gateway\n`);
+check(system(`PATH=/tmp/netui-shim:$PATH ${GK} set '${G2}'`) == 1 && readfile(AK) == `${MINE}${G1} netui-gateway\n`,
+	'a key file that was not written out whole is not put in place of the keys there', readfile(AK));
+check(system(`PATH=/tmp/netui-shim:$PATH ${GK} remove`) == 1 && readfile(AK) == `${MINE}${G1} netui-gateway\n` && !length(sh(`ls ${AK}.* 2>/dev/null`)),
+	'nor when the key is taken out', readfile(AK));
+// Nor one whose lines could not be counted (the file could not be read).
+writefile('/tmp/netui-shim/grep', '#!/bin/sh\ncase "$1" in -c) exit 2 ;; *) exec /bin/grep "$@" ;; esac\n');
+check(system(`PATH=/tmp/netui-shim:$PATH ${GK} set '${G2}'`) == 1 && readfile(AK) == `${MINE}${G1} netui-gateway\n` && !length(sh(`ls ${AK}.* 2>/dev/null`)),
+	'nor when the keys there could not be read', readfile(AK));
+system('rm -rf /tmp/netui-shim');
+
+// Root's authorized keys as a link to a file elsewhere: that file is written, the link stays.
+unlink(AK);
+writefile('/tmp/netui-check.keys', MINE);
+system(`ln -s /tmp/netui-check.keys ${AK}`);
+check(system(`${GK} set '${G1}'`) == 0 && readfile('/tmp/netui-check.keys') == `${MINE}${G1} netui-gateway\n` && sh(`readlink ${AK}`) == '/tmp/netui-check.keys',
+	'a linked file is written where it is, and stays linked', readfile('/tmp/netui-check.keys'));
+writefile('/tmp/netui-check.keys', `${G1} netui-gateway\n`);
+check(system(`${GK} remove`) == 0 && readfile('/tmp/netui-check.keys') == '' && sh(`readlink ${AK}`) == '/tmp/netui-check.keys',
+	'also when nothing is left in it');
+unlink(AK);
+unlink('/tmp/netui-check.keys');
+// A user's own key that happens to share the gateway's key material is a
+// different line (no mark): it stays.
+writefile(AK, `${MINE}${G1} netui-gateway\n${G1} me@laptop\n`);
+const removal = (script) => {
+	writefile('/tmp/netui-check.sh', script);
+	const rc = system('sh /tmp/netui-check.sh');
+	unlink('/tmp/netui-check.sh');
+	return rc == 0 && readfile(AK) == `${MINE}${G1} me@laptop\n`;
+};
+// The lines of a script from "keys=..." to the end of the `if` after it.
+const key_lines = (text) => {
+	const out = [];
+	for (let l in split(text ?? '', '\n')) {
+		if (length(out) || match(l, /^keys=/))
+			push(out, l);
+		if (length(out) && l == 'fi')
+			break;
+	}
+	return length(out) ? join('\n', out) + '\n' : 'exit 1\n';
+};
+// restore.sh carries its own copy (it must work after netui-agent is removed).
+check(removal(key_lines(readfile('/usr/libexec/netui-agent/restore'))),
+	'restore.sh takes the gateway\'s key out and nothing else', readfile(AK));
+writefile(AK, `${MINE}${G1} netui-gateway\n${G1} me@laptop\n`);
+// (Where the checkout is at hand: not on a router or in the VM.)
+const makefile = readfile(`${ARGV[0] ?? '/src'}/openwrt/Makefile`);
+if (makefile != null)
+	check(removal(join('$', split(key_lines(makefile), '$$'))),
+		'and so does removing the package', readfile(AK));
+writefile(AK, `${G2} netui-gateway\n`);
+system(`${GK} remove`);
+unlink('/etc/netui-agent/adopted.json');
+
+// The gateway's side: a key of its own for each access point, made on first
+// use, for root only. (Keys this router has already are put back afterwards.)
+sh('rm -rf /etc/netui/ssh.check; mv /etc/netui/ssh /etc/netui/ssh.check 2>/dev/null');
+const reg_before = readfile('/etc/netui/devices.json');
+const AP1 = '02:4e:55:00:00:04', AP2 = '02:4e:55:00:00:05';
+const an_ap = (mac, more) => ({ mac, name: 'Managed AP', ip: `${base}.251`, password: 'not-used', key: KEY, root_password: 'not-used', ...(more ?? {}) });
+writefile('/etc/netui/devices.json', sprintf('%J', { devices: { [AP1]: an_ap(AP1), [AP2]: an_ap(AP2), [MON]: an_ap(MON, { monitor: true }) } }));
+r = call('netui.devices', 'ssh_key', { mac: AP1 }).r;
+check(match(r?.key ?? '', /^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+\/]{43} netui-gateway$/), 'the gateway makes itself an SSH key for an access point', sprintf('%J', r));
+check(mode('/etc/netui/ssh') == 'drwx------' && mode('/etc/netui/ssh/024e55000004') == '-rw-------', 'kept for root only',
+	`${mode('/etc/netui/ssh')} ${mode('/etc/netui/ssh/024e55000004')}`);
+check(call('netui.devices', 'ssh_key', { mac: AP1 }).r?.key == r?.key, 'and keeps it');
+check(sh('ls /etc/netui/ssh') == '024e55000004\n024e55000004.pub' || sh('ls /etc/netui/ssh') == '024e55000004 024e55000004.pub', 'as two files and nothing else', sh('ls /etc/netui/ssh'));
+check(index(sh('dropbearkey -y -f /etc/netui/ssh/024e55000004'), substr(r?.key ?? 'none', 0, 80)) >= 0, "the public half it hands out is that key's");
+const other = call('netui.devices', 'ssh_key', { mac: AP2 }).r?.key;
+check(length(other) && other != r?.key, 'another access point gets another key');
+check(match(call('netui.devices', 'ssh_key', { mac: MON }).r?.error ?? '', /monitored only/) && !readfile('/etc/netui/ssh/024e55000002'),
+	'a monitored one gets none');
+check(call('netui.devices', 'ssh_key', { mac: '02:4e:55:00:00:99' }).r?.error == 'unknown device', 'nor a device that is not adopted');
+check(call('netui.devices', 'call', { mac: AP1, object: 'netui.agent', method: 'ssh_key', args: {} }).r?.error == 'not allowed',
+	'the browser cannot have the gateway relay ssh_key');
+check(filter(call('netui.devices', 'list').r?.devices ?? [], (d) => d.mac == AP1)[0]?.ssh_key === false, 'list says an access point does not have the key yet');
+// Forgetting an access point that does not answer: whatever line it keeps opens nothing.
+check(call('netui.devices', 'forget', { mac: AP1 }).r?.result === true && !readfile('/etc/netui/ssh/024e55000004') && !readfile('/etc/netui/ssh/024e55000004.pub'),
+	'forgetting an access point deletes its key here, also when it does not answer');
+check(length(readfile('/etc/netui/ssh/024e55000005') ?? '') > 0, "and leaves the others'");
+if (reg_before == null) unlink('/etc/netui/devices.json'); else writefile('/etc/netui/devices.json', reg_before);
+sh('rm -rf /etc/netui/ssh; mv /etc/netui/ssh.check /etc/netui/ssh 2>/dev/null');
 
 writefile(AK, `# my keys\n${K1}\n${OPT}\n`);
 r = call('netui.ssh', 'keys').r;

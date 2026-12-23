@@ -10,6 +10,7 @@ import { sectionsOfType, str } from '../../api/uci';
 import { FILTER_PREFIX } from '../../model/contentFilter';
 import { Banner, Button, Card, Dot, Field, Pill, Spinner, ToggleRow } from '../../components/ui';
 import { AddonCard } from '../../components/InstallAddon';
+import { ForceDnsToggle } from '../../components/ForceDnsToggle';
 
 const PLAN = { returnTo: '/settings/routing' };
 
@@ -19,7 +20,7 @@ export function DohCard({ dhcp, fw }: { dhcp: UciConfig; fw?: UciConfig }) {
   // A network with Content Filtering keeps DNS over HTTPS from forcing its lookups to the router.
   const filtered = !!fw && sectionsOfType(fw, 'rule').some((r) => (str(r.name) ?? '').startsWith(FILTER_PREFIX));
   const apply = useApply();
-  const doh = useMemo(() => (cfg.data ? normalizeDoh(cfg.data, dhcp) : undefined), [cfg.data, dhcp]);
+  const doh = useMemo(() => (cfg.data ? normalizeDoh(cfg.data, dhcp, filtered) : undefined), [cfg.data, dhcp, filtered]);
   const source = useMemo(() => (doh ? dohDraft(doh) : undefined), [doh]);
   const { draft, dirty, stale, reset, update } = useDraft<DohDraft>(source);
   const qc = useQueryClient();
@@ -102,7 +103,7 @@ export function DohCard({ dhcp, fw }: { dhcp: UciConfig; fw?: UciConfig }) {
       )}
       <ToggleRow
         label="Encrypt DNS"
-        hint={`Names are looked up over an encrypted connection to the provider below, so your internet provider cannot see or change them. ${filtered ? 'Devices keep their own DNS server while a network has content filtering: sending them to the router would bypass the filter.' : 'Devices that use their own DNS server are sent to the router instead.'}`}
+        hint="Names are looked up over an encrypted connection to the provider below, so your internet provider cannot see or change them."
         checked={draft.enabled}
         onChange={(enabled) => update({ enabled })}
       />
@@ -138,6 +139,7 @@ export function DohCard({ dhcp, fw }: { dhcp: UciConfig; fw?: UciConfig }) {
               )}
             </Field>
           )}
+          <ForceDnsToggle checked={draft.force} filtered={filtered} zones={doh.forceZones} onChange={(force) => update({ force })} />
           {doh.urls.length > 1 && !dirty && (
             <p class="mt-2 text-xs text-muted">
               {doh.urls.length} providers are configured; choosing one here replaces them.

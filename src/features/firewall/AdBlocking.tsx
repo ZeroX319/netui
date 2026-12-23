@@ -7,6 +7,8 @@ import { useDraft } from '../../lib/useDraft';
 import { Banner, Button, Card, Dot, Field, Spinner, ToggleRow } from '../../components/ui';
 import { PLAN } from './shared';
 import { AddonCard } from '../../components/InstallAddon';
+import { ForceDnsToggle } from '../../components/ForceDnsToggle';
+import { forceDnsOnly } from '../../model/contentFilter';
 
 /** `on`: the saved setting, which the running apply is carrying out. */
 function StatusLine({ on }: { on: boolean }) {
@@ -48,7 +50,7 @@ function StatusLine({ on }: { on: boolean }) {
 export function AdBlockingCard({ filtered }: { filtered: boolean }) {
   const apply = useApply();
   const cfg = useUci('adblock-fast');
-  const source = useMemo(() => (cfg.data ? adblockDraft(readAdblock(cfg.data)) : undefined), [cfg.data]);
+  const source = useMemo(() => (cfg.data ? adblockDraft(readAdblock(cfg.data, filtered)) : undefined), [cfg.data, filtered]);
   const { draft, dirty, reset, update } = useDraft<AdblockDraft | undefined>(source);
 
   if (cfg.isPending) return null;
@@ -59,7 +61,7 @@ export function AdBlockingCard({ filtered }: { filtered: boolean }) {
   }
   // The draft follows a render later: not "not installed", just not ready.
   if (!draft) return null;
-  const a = readAdblock(cfg.data);
+  const a = readAdblock(cfg.data, filtered);
   const errors = validateAdblock(draft);
   const valid = Object.keys(errors).length === 0;
   const total = a.lists.filter((l) => draft.lists.includes(l.section)).reduce((n, l) => n + l.size, 0);
@@ -70,7 +72,7 @@ export function AdBlockingCard({ filtered }: { filtered: boolean }) {
     <Card title="Ad Blocking" actions={<StatusLine on={a.enabled} />}>
       <ToggleRow
         label="Block ads and trackers"
-        hint="For every device on your networks, through the router's DNS. Devices set to their own DNS, and apps using DNS over HTTPS, are not covered."
+        hint="For every device on your networks, through the router's DNS. Apps using DNS over HTTPS are not covered."
         checked={draft.enabled}
         disabled={apply.busy}
         onChange={(enabled) => update({ enabled })}
@@ -100,6 +102,7 @@ export function AdBlockingCard({ filtered }: { filtered: boolean }) {
               {(id) => <textarea id={id} rows={3} class="input font-mono" value={draft.blocked} onInput={(e) => update({ blocked: e.currentTarget.value })} />}
             </Field>
           </div>
+          <ForceDnsToggle checked={draft.force} filtered={filtered} zones={a.forceZones} onChange={(force) => update({ force })} />
           {filtered && (
             <Banner tone="warn" role="status">
               Networks with content filtering keep using Cloudflare's filter and are not ad-blocked. Other networks are, but
@@ -113,7 +116,15 @@ export function AdBlockingCard({ filtered }: { filtered: boolean }) {
           <Button onClick={reset} disabled={apply.busy}>
             Reset
           </Button>
-          <Button variant="primary" disabled={apply.busy || !valid} onClick={() => void apply.start(adblockOps(draft, cfg.data!, filtered), PLAN)}>
+          <Button
+            variant="primary"
+            disabled={apply.busy || !valid}
+            onClick={() => {
+              const ops = adblockOps(draft, cfg.data!, filtered);
+              // Its own restart picks up force DNS alone: no new download of the lists.
+              void apply.start(ops, { ...PLAN, quiet: forceDnsOnly(ops) });
+            }}
+          >
             Apply Changes
           </Button>
         </div>

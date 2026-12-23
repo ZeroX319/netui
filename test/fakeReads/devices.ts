@@ -19,6 +19,7 @@ import info2 from '../fixtures/ubus/bench-v2/netui.devices.call.iwinfo.info.phy2
 import assoc5 from '../fixtures/ubus/bench-v2/netui.devices.call.iwinfo.assoclist.phy1-ap0.json';
 import assoc2 from '../fixtures/ubus/bench-v2/netui.devices.call.iwinfo.assoclist.phy2-ap0.json';
 import credentials from '../fixtures/ubus/bench-v2/netui.devices.credentials.json';
+import sshKey from '../fixtures/ubus/bench-v2/netui.devices.ssh_key.json';
 import updateStarted from '../fixtures/ubus/bench-v2/netui.devices.update.json';
 import updateRunning from '../fixtures/ubus/bench-v2/netui.devices.update.running.json';
 import backupJson from '../fixtures/ubus/bench-v2/netui.devices.call.netui.agent.backup.json';
@@ -166,6 +167,9 @@ export const handle: FakeReadHandler = (object, method, args, router) => {
       if (known?.monitor) return { devices: { [known.mac]: { error: MONITORED } } };
       if (mac) return { devices: { [mac]: (syncJson as { devices: Record<string, unknown> }).devices[recorded.device.mac] } };
       return { devices: Object.fromEntries(Object.entries(syncJson.devices).filter(([m]) => !s.managed.some((d) => d.mac === m && d.monitor))) };
+    case 'ssh_key':
+      if (known?.monitor) return { error: 'it is monitored only: netui does not sign in to it' };
+      return known ? sshKey : { error: 'unknown device' };
     case 'credentials':
       if (known?.monitor) return { error: 'it is monitored only: its root password is still its own' };
       return known ? { ...credentials, password: 'ap-root-secret' } : { error: 'unknown device' };

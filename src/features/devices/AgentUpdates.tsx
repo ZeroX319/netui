@@ -123,8 +123,9 @@ export function AgentUpdates({ devices }: { devices: ManagedDevice[] }) {
           }
         >
           <p class="py-2 text-muted">
-            This router signs in to {one ? 'it' : 'each'} over SSH with the root password netui set there, and installs the
-            newest netui-agent from netui's download site. {one ? 'Its' : 'Their'} WiFi stays on; it takes about a minute.
+            This router signs in to {one ? 'it' : 'each'} over SSH with its own SSH key (or, where {one ? 'it does' : 'they do'}{' '}
+            not have that yet, the root password netui set there), and installs the newest netui-agent from netui's download
+            site. {one ? 'Its' : 'Their'} WiFi stays on; it takes about a minute.
           </p>
         </Modal>
       )}

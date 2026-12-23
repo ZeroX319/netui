@@ -4,6 +4,7 @@ import { resetRouter, router } from '../../../test/fakeRouter';
 import { renderApp } from '../../../test/renderApp';
 import { wireless } from '../../../test/wireless';
 import { asAccessPoint } from '../../../test/accessPoint';
+import { wrxFixtures } from '../../../test/fixtures';
 import { wirePath } from './TopologyPage';
 import type { UciConfig, UciGet } from '../../api/types';
 import mwan3Recorded from '../../../test/fixtures/ubus/bench-v2/gateway.uci.get.mwan3.json';
@@ -31,15 +32,31 @@ describe('Topology', () => {
     await within(main).findByRole('link', { name: '2.4 GHz radio settings' });
     expect(within(main).getByRole('link', { name: '5 GHz radio settings' })).toBeTruthy();
     expect(within(main).getAllByText('Home').length).toBe(2);
-    // A wired device shows the port the router heard it on.
-    const lan = await within(main).findByRole('region', { name: 'LAN clients' });
-    expect(within(lan).getByRole('link', { name: /laptop/ }).textContent).toMatch(/lan\d/);
+    // This router has no port named like the one the laptop was heard on:
+    // listed after the ports, naming that port, with its address.
+    const other = await within(main).findByRole('region', { name: /wired devices$/i });
+    const laptop = within(other).getByRole('link', { name: /laptop/ });
+    expect(laptop.textContent).toMatch(/lan1/);
+    expect(laptop.textContent).toMatch(/\d+\.\d+\.\d+\.\d+/);
+  });
+
+  it('hangs a wired device under the port it is plugged into, and lists ports without a link on one line', async () => {
+    const wrx = wrxFixtures('plain');
+    resetRouter({ wireless: wireless(), network: wrx.uci.network() });
+    router.live.deviceStatus = wrx.deviceStatus;
+    router.live.board = wrx.board;
+    const main = await openTopology();
+    // Recorded on the DL-WRX36: only lan1 has a link; the laptop was heard there.
+    const lan1 = await within(main).findByRole('region', { name: 'Port lan1' });
+    const laptop = await within(lan1).findByRole('link', { name: /laptop/ });
+    expect(laptop.textContent).not.toMatch(/lan1/);
+    expect(within(main).getByText('Not plugged in: WAN, lan2, lan3, lan4')).toBeTruthy();
+    expect(within(main).queryByRole('region', { name: /wired devices$/i })).toBeNull();
   });
 
   it('links wired clients to their client page', async () => {
     const main = await openTopology();
-    const lan = await within(main).findByRole('region', { name: 'LAN clients' });
-    fireEvent.click(await within(lan).findByRole('link', { name: /laptop/ }));
+    fireEvent.click(await within(main).findByRole('link', { name: /laptop/ }));
     await waitFor(() => expect(location.hash).toBe('#/clients/02:4e:55:00:01:10'));
   });
 
@@ -52,6 +69,30 @@ describe('Topology', () => {
     location.hash = '#/topology';
     fireEvent.click(await screen.findByRole('link', { name: '5 GHz radio settings' }));
     await waitFor(() => expect(location.hash).toBe('#/settings/wifi'));
+  });
+
+  it('gives a radio with nothing on it no column, only a line on the gateway', async () => {
+    const off = wireless();
+    off.radio0!.disabled = '1';
+    resetRouter({ wireless: off });
+    const main = await openTopology();
+    const gateway = await within(main).findByRole('link', { name: 'Gateway dashboard' });
+    await within(gateway).findByText('Radio not in use: 2.4 GHz');
+    expect(within(main).getByRole('link', { name: '5 GHz radio settings' })).toBeTruthy();
+    expect(within(main).queryByRole('link', { name: '2.4 GHz radio settings' })).toBeNull();
+    expect(main.querySelector('[data-node="radio:radio0"]')).toBeNull();
+  });
+
+  it('names every radio on the gateway when none is in use', async () => {
+    const off = wireless();
+    off.radio0!.disabled = '1';
+    off.radio1!.disabled = '1';
+    resetRouter({ wireless: off });
+    const main = await openTopology();
+    await within(main).findByText('Radios not in use: 2.4 GHz, 5 GHz');
+    expect(within(main).queryByRole('link', { name: /radio settings$/ })).toBeNull();
+    // The other branches are still there.
+    expect(main.querySelector('[data-node="wired"]')).toBeTruthy();
   });
 
   it('shows an access point online through the LAN although its WAN port has no cable', async () => {

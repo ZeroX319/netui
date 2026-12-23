@@ -7,7 +7,8 @@
 #
 # What comes back: everything in /etc/config as it was (network, WiFi, DHCP,
 # firewall, system, the rpcd logins, so the gateway's login goes), root's
-# password, uhttpd's certificate and whether the firewall starts at boot.
+# password, uhttpd's certificate and whether the firewall starts at boot. The
+# gateway's SSH key leaves root's authorized keys.
 # Config files created since then stay. The saved copy is removed afterwards.
 
 dir=/etc/netui-agent/before
@@ -34,6 +35,26 @@ for f in crt key; do
 		rm -f "${path:-/etc/uhttpd.$f}"
 	fi
 done
+
+# The gateway's SSH key (see gateway-key, which may be gone by now): the
+# other keys stay, and a file left empty goes.
+keys=/etc/dropbear/authorized_keys
+mark='^ssh-ed25519 [A-Za-z0-9+/]+=* netui-gateway[[:space:]]*$'
+if [ -f "$keys" ] && grep -q -E "$mark" "$keys"; then
+	left=$(grep -c -v -E "$mark" "$keys")
+	grep -v -E "$mark" "$keys" >"$keys.netui"
+	if [ -z "$left" ] || [ "$(wc -l <"$keys.netui")" != "$left" ]; then
+		# Not read or not written out whole (a full disk): the file stays as it is.
+		rm -f "$keys.netui"
+	elif [ -L "$keys" ]; then
+		cat "$keys.netui" >"$keys"
+		rm -f "$keys.netui"
+	elif [ "$left" -eq 0 ]; then
+		rm -f "$keys.netui" "$keys"
+	else
+		chmod 600 "$keys.netui" && mv -f "$keys.netui" "$keys"
+	fi
+fi
 
 if [ -f "$dir/firewall-enabled" ]; then
 	/etc/init.d/firewall enable 2>/dev/null

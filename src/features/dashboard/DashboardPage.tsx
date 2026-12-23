@@ -11,7 +11,6 @@ import { useSpeedTest } from '../../api/speedtest';
 import { useWayOut } from '../../model/wayOut';
 import { useClientDetails, useClients, useEvents, useSwitch } from '../../model/hooks';
 import { buildTopology } from '../../model/topology';
-import type { SwitchPort } from '../../model/ports';
 import { formatBitrate, formatBytes, formatDuration, formatPercent } from '../../lib/format';
 import { sample } from '../../lib/trail';
 import { THROUGHPUT_SERIES, TimeSeriesChart } from '../../components/TimeSeriesChart';
@@ -32,7 +31,7 @@ import {
   IconVpn,
   IconWifi,
 } from '../../components/icons';
-import { PortPanel, PortTile } from '../../components/PortTile';
+import { LivePortTile, PortPanel } from '../../components/PortTile';
 import { Card, Dot, Empty, LoadError, Meter, Page, Pill, Sparkline, Spinner, cx } from '../../components/ui';
 import type { ComponentChildren, JSX } from 'preact';
 import { SetupBanner } from './SetupBanner';
@@ -45,15 +44,6 @@ const SERIES = THROUGHPUT_SERIES;
 
 function rate(v: number | null | undefined) {
   return v == null ? '—' : formatBitrate(v);
-}
-
-/** Bytes/s as a tile-sized bit rate: "0", "840K", "12M", "1.2G". */
-export function compactRate(bytesPerSecond: number | null | undefined): string {
-  if (bytesPerSecond == null) return '—';
-  const bits = bytesPerSecond * 8;
-  if (bits < 1000) return '0';
-  const [v, unit] = bits >= 1e9 ? [bits / 1e9, 'G'] : bits >= 1e6 ? [bits / 1e6, 'M'] : [bits / 1e3, 'K'];
-  return `${v < 10 ? v.toFixed(1).replace(/\.0$/, '') : Math.round(v)}${unit}`;
 }
 
 /** "30.5 Mbps" as a large number with a small unit. */
@@ -510,25 +500,6 @@ function TrafficCard() {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Gateway ports with live rates
-
-function LivePort({ p }: { p: SwitchPort }) {
-  // rx on a port is traffic from the device behind it.
-  const r = useThroughput(p.name).latest;
-  const total = r && r.rx != null && r.tx != null ? r.rx + r.tx : null;
-  return (
-    <PortTile
-      p={p}
-      title={`${p.name}: ${p.carrier ? `${p.speed ?? '?'} Mbps ${p.duplex ?? ''}` : 'no link'}${
-        r ? ` · in ${rate(r.rx)}, out ${rate(r.tx)}` : ''
-      }`}
-    >
-      {p.carrier && <span class="text-fg/80">{compactRate(total)}</span>}
-    </PortTile>
-  );
-}
-
 function GatewayCard({ wide }: { wide: boolean }) {
   const { sw } = useSwitch();
   const ports = [...(sw?.ports ?? [])].sort((a, b) => (a.role === 'wan' ? -1 : b.role === 'wan' ? 1 : 0));
@@ -552,7 +523,7 @@ function GatewayCard({ wide }: { wide: boolean }) {
         <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
           <PortPanel>
             {ports.map((p) => (
-              <LivePort key={p.name} p={p} />
+              <LivePortTile key={p.name} p={p} />
             ))}
           </PortPanel>
           <p class="text-xs text-muted">
@@ -563,7 +534,7 @@ function GatewayCard({ wide }: { wide: boolean }) {
                 · LAN {lan.address}/{lan.mask}
               </>
             )}
-            . Live rate is in + out.
+            . ↓ download, ↑ upload through each port.
           </p>
         </div>
       )}

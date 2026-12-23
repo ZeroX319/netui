@@ -23,6 +23,15 @@ export function formatBitrate(bytesPerSecond: number, digits = 1): string {
   return scale(bytesPerSecond * 8, 1000, BIT_UNITS, digits);
 }
 
+/** Bytes/s as a tile-sized bit rate: "0", "840K", "12M", "1.2G". */
+export function compactRate(bytesPerSecond: number | null | undefined): string {
+  if (bytesPerSecond == null) return '—';
+  const bits = bytesPerSecond * 8;
+  if (bits < 1000) return '0';
+  const [v, unit] = bits >= 1e9 ? [bits / 1e9, 'G'] : bits >= 1e6 ? [bits / 1e6, 'M'] : [bits / 1e3, 'K'];
+  return `${v < 10 ? v.toFixed(1).replace(/\.0$/, '') : Math.round(v)}${unit}`;
+}
+
 /** 93784 -> "1d 2h 3m". Seconds in; drops leading zero units and seconds past the first hour. */
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '—';

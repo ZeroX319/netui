@@ -34,9 +34,10 @@
 // it says so, unless the filter's servers are on the tunnel's skip list (a
 // network rule "to <server> lookup main", as the VPN service writes it).
 
-import type { UciConfig, UciValue } from '../api/types';
+import type { UciConfig, UciSection, UciValue } from '../api/types';
 import { bool, diffSection, list, sectionsOfType, str, type UciOp } from '../api/uci';
-import { dnsmasqSection, findDhcpOption, setDhcpOption } from './dns';
+import { findDhcpOption, setDhcpOption } from './dns';
+import { dohActive, dohDhcpCleanOps } from './dohDnsmasq';
 import { isTunnelNetwork, networkLabel, type Subnet } from './network';
 import { inSubnet, parseCidr } from '../lib/ip';
 import { policyMatrix, zoneList, zoneOfNetwork } from './policy';
@@ -146,6 +147,44 @@ export function forceDnsOnly(ops: UciOp[]): string[] {
 /** Marks a force DNS netui turned off for a filter: on again once no network is filtered. */
 export const FORCE_MARK = 'netui_force_dns';
 
+/**
+ * A package's force DNS as the switch shows it (its `config` section; the
+ * packages' default is on). With a filtered network: what the user wants, on
+ * or off only for the filter (marked). Otherwise what it is: a mark left
+ * behind (a filter removed outside netui) does not make it on. Besides the
+ * port 53 redirect it rejects DNS over TLS (port 853) leaving the network,
+ * which breaks a phone's private DNS set to a server name (issue #25).
+ */
+export function wantsForce(c: UciSection | undefined, filtered = false): boolean {
+  return bool(c?.force_dns, true) || (filtered && str(c?.[FORCE_MARK]) === '1');
+}
+
+/**
+ * The firewall zones a package's force DNS covers: its list of names (used as
+ * zone names), "lan" when unset. Other networks' devices are left alone.
+ */
+export function forceZones(pkg: 'adblock-fast' | 'https-dns-proxy', c: UciSection | undefined): string[] {
+  const zones = names(pkg === 'adblock-fast' ? c?.force_dns_interface : c?.force_dns_src_interface);
+  return zones.length ? zones : ['lan'];
+}
+
+/**
+ * Ops that make a package's force DNS what the user wants. While a network
+ * is filtered it stays off and the wish is kept in the mark, so turning the
+ * last filter off turns it on again; a user's "off" carries no mark.
+ */
+export function packageForceOps(pkg: 'adblock-fast' | 'https-dns-proxy', c: UciSection | undefined, want: boolean, filtered: boolean): UciOp[] {
+  if (!c) return [];
+  const force = want && !filtered;
+  const mark = want && filtered;
+  const values: Record<string, UciValue> = {};
+  if (bool(c.force_dns, true) !== force) values.force_dns = force ? '1' : '0';
+  if (mark && str(c[FORCE_MARK]) !== '1') values[FORCE_MARK] = '1';
+  const ops: UciOp[] = Object.keys(values).length ? [{ op: 'set', config: pkg, section: 'config', values }] : [];
+  if (!mark && c[FORCE_MARK] !== undefined) ops.push({ op: 'unset', config: pkg, section: 'config', options: [FORCE_MARK] });
+  return ops;
+}
+
 /** Force DNS turned back on where netui turned it off. */
 function restoreForcing(s: DnsForcers | undefined): UciOp[] {
   const pkgs = [['adblock-fast', s?.adblock], ['https-dns-proxy', s?.doh]] as const;
@@ -166,14 +205,11 @@ function forcing(zone: string | undefined, s: DnsForcers | undefined, dhcp: UciC
   const off = (pkg: 'adblock-fast' | 'https-dns-proxy'): UciOp[] => [{ op: 'set', config: pkg, section: 'config', values: { force_dns: '0', [FORCE_MARK]: '1' } }];
   const a = s.adblock?.config;
   if (a && bool(a.enabled, false) && bool(a.force_dns, true)) {
-    const zones = names(a.force_dns_interface);
-    if ((zones.length ? zones : ['lan']).includes(zone)) out.push({ name: 'ad blocking', ops: off('adblock-fast') });
+    if (forceZones('adblock-fast', a).includes(zone)) out.push({ name: 'ad blocking', ops: off('adblock-fast') });
   }
   const d = s.doh?.config;
-  // Running: dnsmasq points at the proxy (as model/doh.ts reads it; not imported, to keep it out of this page).
-  if (d && bool(d.force_dns, true) && list(dnsmasqSection(dhcp)?.doh_server).length > 0) {
-    const zones = names(d.force_dns_src_interface);
-    if ((zones.length ? zones : ['lan']).includes(zone)) out.push({ name: 'DNS over HTTPS', ops: off('https-dns-proxy') });
+  if (d && bool(d.force_dns, true) && dohActive(dhcp)) {
+    if (forceZones('https-dns-proxy', d).includes(zone)) out.push({ name: 'DNS over HTTPS', ops: off('https-dns-proxy') });
   }
   return out;
 }
@@ -290,5 +326,10 @@ export function filterOps(
   // The last filter gone: what netui turned off for the filters comes back.
   const others = sectionsOfType(ctx.fw, 'rule').some((r) => (str(r.name) ?? '').startsWith(FILTER_PREFIX) && !f.rules.includes(r['.name']));
   if (level === 'none' && !others) ops.push(...restoreForcing(ctx.forcers));
+  // Any change to the proxy's config makes procd restart it while it runs, and
+  // a restart backs up dnsmasq's servers again: put them back as before the
+  // proxy in the same apply, as the DNS over HTTPS card does (model/doh.ts).
+  const doh = ctx.forcers?.doh;
+  if (doh && dohActive(ctx.dhcp) && ops.some((o) => o.config === 'https-dns-proxy')) ops.push(...dohDhcpCleanOps(ctx.dhcp, doh));
   return ops;
 }

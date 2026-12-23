@@ -5,7 +5,9 @@
 // on the AP, stored here), relays an allowlisted set of ubus calls to them and
 // mirrors the gateway's WiFi onto them. Requests to APs go over HTTP to their
 // /ubus with uclient-fetch, so nothing stays resident. It also updates
-// netui-agent on them, over SSH (see "netui-agent updates" below).
+// netui-agent on them, over SSH (see "netui-agent updates" below), signing in
+// with an SSH key of its own that it gives each one (see "The gateway's SSH
+// key").
 //
 // A device adopted with {monitor: true} is only watched: its login on the AP
 // can read and nothing else (netui-agent-monitor), and this plugin relays it
@@ -20,6 +22,18 @@
 import { readfile, writefile, mkdir, unlink, chmod, popen, lsdir, access, rename, stat } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
+
+// One call on a connection of its own, closed again. ucode's ubus module
+// (since 2026-10) frees a connection only on disconnect(): without it rpcd
+// keeps one socket per call until ubusd runs out of descriptors.
+function ubus_call(object, method, args) {
+	const u = connect();
+	if (!u)
+		return null;
+	const r = u.call(object, method, args ?? {});
+	u.disconnect();
+	return r;
+}
 
 const REGISTRY = '/etc/netui/devices.json';
 const RUN = '/var/run/netui';
@@ -207,7 +221,7 @@ function own_addresses() {
 // LAN hosts worth probing: DHCP leases plus the LAN's neighbor table. Never
 // the WAN side: that is someone else's network.
 function lan_hosts() {
-	const lan = connect()?.call('network.interface.lan', 'status')?.l3_device ?? 'br-lan';
+	const lan = ubus_call('network.interface.lan', 'status')?.l3_device ?? 'br-lan';
 	const hosts = {};
 	for (let line in split(readfile('/tmp/dhcp.leases') ?? '', '\n')) {
 		const f = split(line, ' ');
@@ -242,7 +256,7 @@ function ip_num(ip) {
 
 // Test for an address in the LAN's IPv4 subnet (always true if it is unknown).
 function lan_subnet() {
-	const a = connect()?.call('network.interface.lan', 'status')?.['ipv4-address']?.[0];
+	const a = ubus_call('network.interface.lan', 'status')?.['ipv4-address']?.[0];
 	const base = ip_num(a?.address), bits = +(a?.mask ?? 0);
 	if (base == null || bits < 1 || bits > 32)
 		return () => true;
@@ -297,7 +311,7 @@ function candidates(dev, neighbors) {
 	add(lease?.ip);
 	add(dev.ip);
 	if (neighbors) {
-		const lan = connect()?.call('network.interface.lan', 'status')?.l3_device ?? 'br-lan';
+		const lan = ubus_call('network.interface.lan', 'status')?.l3_device ?? 'br-lan';
 		for (let line in split(sh(`ip -4 neigh show dev ${shellquote(lan)} 2>/dev/null`), '\n')) {
 			const m = match(line, /^([0-9.]+) .*lladdr ([0-9a-f:]+)/);
 			if (m && m[2] == dev.mac)
@@ -457,14 +471,17 @@ function live_state(ips) {
 // --- netui-agent updates ---------------------------------------------------
 // The gateway installs the newest netui-agent on an access point it manages
 // by signing in to it over SSH as root (update-agent.sh), so it also reaches
-// one whose netui-agent it can no longer talk to. One job per device, in the
+// one whose netui-agent it can no longer talk to. It signs in with its own
+// SSH key, and with the root password netui set only where that fails (an
+// access point that does not have the key yet). One job per device, in the
 // background; list reports it.
 
 const UPDATES = `${RUN}/update`;
 const UPDATE_SH = '/usr/share/netui/update-agent.sh';
 const DOWNLOADS = 'https://msjonker.github.io/netui/download';
-// The access point's SSH host key from the first update: later ones sign in
-// only to a device that has it.
+// The access point's SSH host keys ("<type> <key>" lines): the ones it named
+// over the relay (send_ssh_key), else the one it showed at the first update.
+// Updates sign in only to a device that has one of them.
 // (The MAC is what the device said at adoption: only its hex digits go into a
 // path, least of all one that is removed.)
 const mac_hex = (dev) => replace(lc(dev.mac ?? ''), /[^0-9a-f]/g, '');
@@ -485,12 +502,17 @@ function update_error(dev, job, word, dir) {
 	};
 	switch (word) {
 	case 'client':
-		return "this router has no SSH client that signs in with a password (dropbear's dbclient)";
+		return "this router has no SSH client netui can use (dropbear's dbclient)";
 	case 'connect':
 		return `could not reach ${dev.name} over SSH at ${job.ip}`;
 	case 'hostkey':
-		return `the device at ${job.ip} does not have the SSH host key ${dev.name} had before; its password was not sent. If ${dev.name} was installed again, forget it and adopt it again`;
+		return `the device at ${job.ip} does not have the SSH host key ${dev.name} had before; nothing was sent to it. If ${dev.name} was installed again, forget it and adopt it again`;
 	case 'auth':
+		// What was tried: netui's SSH key (job.key), the root password (job.pw).
+		if (job.key && job.pw)
+			return `${dev.name} let this router in neither with netui's SSH key (it does not have it yet) nor with the root password netui set (it was changed there, or signing in with a password is off). Add netui's SSH key to it (see its Settings here), or update netui-agent on it by hand`;
+		if (job.key)
+			return `${dev.name} refused netui's SSH key, and its root password goes only to a device whose SSH host key this router knows. Add netui's SSH key to it again (see its Settings here), or update netui-agent on it by hand`;
 		return `${dev.name} refused the root password netui set (it was changed there, or signing in with a password is off): update netui-agent on it by hand`;
 	case 'download':
 		return `could not download netui-agent from ${job.site}`;
@@ -522,6 +544,29 @@ function update_of(dev) {
 	return { state: 'failed', started: job.started, error: update_error(dev, job, trim(readfile(`${dir}/error`) ?? ''), dir) };
 }
 
+// This router's SSH keys for signing in to access points, one for each (see
+// "The gateway's SSH keys" below).
+const SSH_DIR = '/etc/netui/ssh';
+const ssh_id = (dev) => `${SSH_DIR}/${mac_hex(dev)}`;
+// An Ed25519 public key as SSH writes it (always these 68 characters), and
+// any SSH host key ("<type> <key>").
+const SSH_KEY = /^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+\/]{43}$/;
+const HOST_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+\/]+=*$/;
+// The first netui-agent with ssh_key.
+const AGENT_SSH = '0.7.3';
+
+// The public half ("ssh-ed25519 <key>") of the key for this access point, if
+// it was made already.
+function known_ssh_key(dev) {
+	if (length(mac_hex(dev)) != 12)
+		return null;
+	const id = ssh_id(dev);
+	const pub = trim(readfile(`${id}.pub`) ?? '');
+	// Not one from before the key file was replaced.
+	const made = stat(id)?.mtime;
+	return match(pub, SSH_KEY) && made != null && made <= (stat(`${id}.pub`)?.mtime ?? -1) ? pub : null;
+}
+
 function public_view(dev, live, ip) {
 	const update = update_of(dev);
 	return {
@@ -540,6 +585,10 @@ function public_view(dev, live, ip) {
 		verified: !!dev.key,
 		// The gateway talks to it over HTTPS checked against its pinned certificate.
 		secure: !!dev.key && !!access(pin_of(dev)),
+		// It has this router's SSH key: updates sign in with it, not a password.
+		ssh_key: !!dev.ssh_key && !dev.ssh_no && dev.ssh_key == known_ssh_key(dev),
+		// Or why it cannot take one: "no ssh" or "no key" (see send_ssh_key).
+		...(dev.ssh_no ? { ssh_no: dev.ssh_no } : {}),
 		// Watched, never changed (see the top of this file).
 		monitor: !!dev.monitor,
 	};
@@ -614,6 +663,146 @@ function agent_version(dev) {
 // in a form every TLS library version takes (see host_in).
 const AGENT_NAMES = '0.7.0';
 
+// --- The gateway's SSH keys ------------------------------------------------
+// This router's own keys for signing in to the access points it manages (the
+// update job), so that works where signing in with a password is off, and so
+// a root password need not travel. One for each access point, made on first
+// use and kept in /etc/netui/ssh (root only, like the registry). The access
+// point gets the public half among root's authorized keys over the relay
+// (netui.agent ssh_key), marked "netui-gateway", and takes it out again when
+// it is forgotten. Forgetting also deletes the key here, so a line left on an
+// access point that could not be told opens nothing.
+
+// Its public half (see known_ssh_key), making the key first where there is
+// none. null: this router cannot make one (no dropbearkey, or one without
+// Ed25519).
+function gateway_ssh_key(dev) {
+	let pub = known_ssh_key(dev);
+	if (pub)
+		return pub;
+	if (length(mac_hex(dev)) != 12 || !length(sh('command -v dropbearkey')))
+		return null;
+	const id = ssh_id(dev);
+	mkdir('/etc/netui', 0700);
+	mkdir(SSH_DIR, 0700);
+	chmod(SSH_DIR, 0700);
+	// dropbearkey writes the file for its owner only, and never over another
+	// (newer ones also write a .pub beside it, which is not the one kept here).
+	if (!access(id))
+		system(`umask 077; rm -f ${id}.new ${id}.new.pub; dropbearkey -t ed25519 -f ${id}.new >/dev/null 2>&1 && mv ${id}.new ${id}; rm -f ${id}.new ${id}.new.pub`);
+	pub = match(sh(`dropbearkey -y -f ${id} 2>/dev/null`), /ssh-ed25519 [A-Za-z0-9+\/]+/)?.[0];
+	if (!match(pub ?? '', SSH_KEY))
+		return null;
+	writefile(`${id}.pub`, `${pub}\n`);
+	return pub;
+}
+
+// The key for an access point this router no longer manages, or adopts anew.
+function drop_ssh_key(dev) {
+	if (length(mac_hex(dev)) != 12)
+		return;
+	const id = ssh_id(dev);
+	for (let f in [id, `${id}.pub`, `${id}.new`, `${id}.new.pub`])
+		unlink(f);
+}
+
+// What only a holder of the access point's key can compute for `text` (the
+// same in netui-agent): two rounds, so a seal cannot be stretched into the
+// seal of a longer text.
+function seal(label, key, text) {
+	const inner = sha256(`${label}:${key}:${text}`);
+	return inner ? sha256(`${label}:${key}:${inner}`) : null;
+}
+
+// In the registry: the public key the access point is known to have
+// (ssh_key), or why it said it cannot take one (ssh_no).
+function note_ssh_key(dev, pub, no) {
+	if (dev.ssh_key == pub && dev.ssh_no == no)
+		return;
+	const reg = load_registry();
+	const d = reg.devices[dev.mac];
+	if (d) {
+		if (pub)
+			d.ssh_key = pub;
+		else
+			delete d.ssh_key;
+		if (no)
+			d.ssh_no = no;
+		else
+			delete d.ssh_no;
+		save_registry(reg);
+	}
+	dev.ssh_key = pub;
+	dev.ssh_no = no;
+}
+
+// Give the access point this router's SSH key over the channel just opened
+// or still open, and keep the SSH host keys it names. Sealed both ways with
+// the key the access point got at adoption: a session alone cannot plant an
+// SSH key there, and nobody on the way can name other host keys. Asked again
+// at every login, so a key that went missing there comes back. True when the
+// access point has the key.
+function send_ssh_key(dev, ip, sid, tls) {
+	if (!dev.key || dev.monitor || length(mac_hex(dev)) != 12)
+		return false;
+	// An older agent has no such method.
+	const agent = agent_version(dev);
+	if (agent && !version_at_least(agent, AGENT_SSH))
+		return false;
+	const pub = gateway_ssh_key(dev);
+	if (!pub)
+		return false;
+	const nonce = random_secret(32);
+	const r = ubus_at(ip, sid, 'netui.agent', 'ssh_key', { key: pub, nonce, tag: seal('netui-ssh', dev.key, `${nonce}:${pub}`) }, null, tls);
+	// It says it cannot take one: dropbear is not its SSH server or cannot
+	// use such a key ("no ssh"), or it has no key from adoption to check the
+	// seal with ("no key"). Kept for the panel, and so that it is asked
+	// again at a login only. What this router knows it to have stays as it
+	// is: this answer is nobody's proof.
+	if (r.status == 0 && index(['no ssh', 'no key'], r.data?.error) >= 0) {
+		note_ssh_key(dev, dev.ssh_key, r.data.error);
+		return false;
+	}
+	const keys = r.data?.hostkeys;
+	if (r.status != 0 || !r.data?.result || type(keys) != 'array' || length(keys) > 8 ||
+	    length(filter(keys, (k) => type(k) != 'string' || !match(k, HOST_KEY))))
+		return false;
+	const want = seal('netui-hostkeys', dev.key, `${nonce}:${join('\n', keys)}`);
+	if (!want || r.data.tag != want)
+		return false;
+	if (length(keys)) {
+		const file = hostkey_of(dev), text = join('\n', keys) + '\n';
+		if (readfile(file) != text) {
+			mkdir('/etc/netui', 0700);
+			mkdir('/etc/netui/hostkeys', 0700);
+			writefile(`${file}.new`, text);
+			chmod(`${file}.new`, 0600);
+			rename(`${file}.new`, file);
+		}
+	}
+	note_ssh_key(dev, pub, null);
+	return true;
+}
+
+// The same over a session that was open already, for an access point that
+// should have the key by now and is not known to: its netui-agent was just
+// updated to one that takes it (the login before that asked nothing of the
+// older one), or it could not take it then. At most every few minutes.
+function catch_up_ssh_key(dev, ch) {
+	if (!dev.key || dev.monitor || length(mac_hex(dev)) != 12)
+		return;
+	const pub = known_ssh_key(dev);
+	if ((pub && dev.ssh_key == pub) || dev.ssh_no)
+		return;
+	if (!version_at_least(agent_version(dev), AGENT_SSH))
+		return;
+	const asked = `${RUN}/ssh-asked.${mac_hex(dev)}`;
+	if (time() - (stat(asked)?.mtime ?? 0) < 300)
+		return;
+	writefile(asked, '');
+	send_ssh_key(dev, ch.ip, ch.sid, ch.tls);
+}
+
 // Ask the access point for its HTTPS certificate and pin it if the tag shows
 // it holds this device's key. 'pinned' (restarting: uhttpd restarts to use a
 // new one), 'nohttps' (it has none, tagged), 'old' (an agent without the
@@ -666,6 +855,7 @@ function finish_login(dev, ip, tls, r) {
 	save_sessions(s);
 	if (!dev.key)
 		give_key(dev, ip, ch.sid);
+	send_ssh_key(dev, ip, ch.sid, tls);
 	return ch;
 }
 
@@ -768,9 +958,12 @@ function too_old(dev, object, method) {
 // session expired or the certificate no longer fits.
 function relay_at(dev, ip, object, method, args) {
 	const known = sessions()[dev.mac];
-	let ch = type(known) == 'object' && known.ip == ip && known.sid ? known : open_channel(dev, ip);
+	const had = type(known) == 'object' && known.ip == ip && !!known.sid;
+	let ch = had ? known : open_channel(dev, ip);
 	if (ch.error)
 		return ch;
+	if (had)
+		catch_up_ssh_key(dev, ch);
 	let r = ubus_at(ip, ch.sid, object, method, args, null, ch.tls);
 	if (r.tls_failed || r.code == -32002 || r.status == 6) {
 		ch = open_channel(dev, ip);
@@ -817,9 +1010,12 @@ function relay(dev, object, method, args) {
 // relay() for several reads in one request.
 function relay_batch_at(dev, ip, calls) {
 	const known = sessions()[dev.mac];
-	let ch = type(known) == 'object' && known.ip == ip && known.sid ? known : open_channel(dev, ip);
+	const had = type(known) == 'object' && known.ip == ip && !!known.sid;
+	let ch = had ? known : open_channel(dev, ip);
 	if (ch.error)
 		return ch;
+	if (had)
+		catch_up_ssh_key(dev, ch);
 	let r = ubus_batch_at(ip, ch.sid, calls, null, ch.tls);
 	const lost = (r) => r.tls_failed || r.code == -32002 || length(filter(r.results ?? [], (x) => x.code == -32002 || x.status == 6));
 	if (lost(r)) {
@@ -1282,6 +1478,14 @@ const methods = {
 			const info = ubus_at(a.ip, sid, 'netui.agent', 'info', {}, 6, tls);
 			if (info.status != 0)
 				return { error: 'netui-agent is not installed on that device' };
+			// One this router manages already, with netui-agent being updated on
+			// it: the job would sign in with the SSH key made for this adoption,
+			// and leave the one from before on it.
+			const before = load_registry().devices[info.data?.mac ?? ''];
+			if (before && length(mac_hex(before)) == 12 && update_of(before)?.state == 'running') {
+				ubus_at(a.ip, sid, 'session', 'destroy', {}, 3, tls);
+				return { error: 'netui-agent is being updated on it: adopt it when that is done' };
+			}
 
 			const me = trim(readfile('/sys/class/net/br-lan/address') ?? '');
 			const monitor = !!a.monitor;
@@ -1311,7 +1515,7 @@ const methods = {
 			else {
 				dev.root_password = random_secret(20);
 				// The gateway's LAN address: the default route of an access point that keeps a fixed address.
-				const gw_ip = connect()?.call('network.interface.lan', 'status')?.['ipv4-address']?.[0]?.address;
+				const gw_ip = ubus_call('network.interface.lan', 'status')?.['ipv4-address']?.[0]?.address;
 				const args = {
 					gateway: me, gateway_ip: gw_ip, username: dev.username, password: dev.password, root_password: dev.root_password, key: dev.key,
 				};
@@ -1356,10 +1560,11 @@ const methods = {
 			save_registry(reg);
 			set_found(dev.mac, a.ip);
 			// A certificate pinned for an earlier adoption of this device is not its now,
-			// nor the SSH host key kept from an update.
+			// nor the SSH host keys kept for it, nor the SSH key it had then.
 			unlink(pin_of(dev));
 			if (length(mac_hex(dev)) == 12)
 				unlink(hostkey_of(dev));
+			drop_ssh_key(dev);
 			return { device: public_view(dev, info.data, a.ip) };
 		}
 	},
@@ -1376,6 +1581,9 @@ const methods = {
 				return { error: 'unknown device' };
 			if (request.args.restore && dev.monitor)
 				return { error: 'it was only monitored: there is nothing to put back' };
+			// The job would give it this router's SSH key again once it is in.
+			if (length(mac_hex(dev)) == 12 && update_of(dev)?.state == 'running')
+				return { error: 'netui-agent is being updated on it: forget it when that is done' };
 			if (request.args.restore) {
 				const r = relay(dev, 'netui.agent', 'restore', {});
 				if (r.error || r.status != 0 || r.data?.error)
@@ -1391,6 +1599,9 @@ const methods = {
 				unlink(hostkey_of(dev));
 				system(`rm -rf ${shellquote(update_dir(dev))}`);
 			}
+			// Whatever line an access point that did not hear this keeps: it
+			// opens nothing once the key is gone here.
+			drop_ssh_key(dev);
 			delete reg.devices[dev.mac];
 			save_registry(reg);
 			const s = sessions();
@@ -1474,8 +1685,16 @@ const methods = {
 	},
 
 	// Install the newest netui-agent on an access point (see update-agent.sh).
-	// Its root password goes only to an address where the device proved it
-	// holds the access point's key (or, without one, answers with its MAC).
+	// The job signs in with this router's SSH key for it and, where that is
+	// refused, with the root password netui set. Either only at an address
+	// where the device proved it holds the access point's key (or, without
+	// one, answers with its MAC). The password goes to a device whose SSH host
+	// key this router knows, or to an access point not known to have the SSH
+	// key (as before there were keys: the first sign-in trusts the network
+	// once). It does not go to an unknown host standing where an access point
+	// with the key should be: refusing the key would be all it took to be
+	// sent the password. Signing in with the key alone never makes a host
+	// known (any server can accept a key).
 	update: {
 		args: { mac: 'mac' },
 		call: function(request) {
@@ -1484,8 +1703,9 @@ const methods = {
 				return { error: 'unknown device' };
 			if (dev.monitor)
 				return { error: 'it is monitored only: update netui-agent on the device itself' };
-			if (!length(dev.root_password))
-				return { error: 'netui has no root password for it: update netui-agent on the device itself' };
+			const pub = gateway_ssh_key(dev);
+			if (!pub && !length(dev.root_password))
+				return { error: 'netui has neither an SSH key nor a root password for it: update netui-agent on the device itself' };
 			if (update_of(dev)?.state == 'running')
 				return { error: 'its update is already running' };
 			let ip = null;
@@ -1496,17 +1716,44 @@ const methods = {
 						ip = c;
 			if (!ip)
 				return { error: `${dev.name} did not answer as itself at any of its addresses; nothing was sent to it` };
+			// Over a session it still has there: the SSH key (again), and the host
+			// keys as they are now. Never a new login: where the relay is broken
+			// that takes long, and the job needs neither.
+			const known = sessions()[dev.mac];
+			if (pub && type(known) == 'object' && known.ip == ip && known.sid)
+				send_ssh_key(dev, ip, known.sid, known.tls);
+			const pinned = length(readfile(hostkey_of(dev)) ?? '') > 0;
+			const pw = length(dev.root_password) > 0 && (!pub || pinned || dev.ssh_key != pub);
 			const dir = update_dir(dev), site = download_site();
 			system(`rm -rf ${shellquote(dir)}`);
 			mkdir(RUN, 0700);
 			mkdir(UPDATES, 0700);
 			mkdir(dir, 0700);
-			writefile(`${dir}/pw`, '');
-			chmod(`${dir}/pw`, 0600);
-			writefile(`${dir}/pw`, dev.root_password);
-			writefile(`${dir}/job.json`, sprintf('%J', { started: time(), ip, site }));
-			system(`nice -n 10 /bin/sh ${UPDATE_SH} ${shellquote(dir)} ${shellquote(ip)} ${shellquote(site)} ${shellquote(hostkey_of(dev))} </dev/null >/dev/null 2>&1 &`);
+			if (pw) {
+				writefile(`${dir}/pw`, '');
+				chmod(`${dir}/pw`, 0600);
+				writefile(`${dir}/pw`, dev.root_password);
+			}
+			writefile(`${dir}/job.json`, sprintf('%J', { started: time(), ip, site, key: !!pub, pw }));
+			system(`nice -n 10 /bin/sh ${UPDATE_SH} ${shellquote(dir)} ${shellquote(ip)} ${shellquote(site)} ${shellquote(hostkey_of(dev))} ${shellquote(pub ? ssh_id(dev) : '')} ${shellquote(pub ?? '')} </dev/null >/dev/null 2>&1 &`);
 			return { result: true };
+		}
+	},
+
+	// This router's SSH public key for an access point, as a line for root's
+	// authorized keys there, for adding it by hand: where signing in with a
+	// password is off and its netui-agent is too old to take the key over the
+	// relay. Public, but made on first use, so not for read-only logins.
+	ssh_key: {
+		args: { mac: 'mac' },
+		call: function(request) {
+			const dev = load_registry().devices[request.args.mac];
+			if (!dev || length(mac_hex(dev)) != 12)
+				return { error: 'unknown device' };
+			if (dev.monitor)
+				return { error: 'it is monitored only: netui does not sign in to it' };
+			const pub = gateway_ssh_key(dev);
+			return pub ? { key: `${pub} netui-gateway` } : { error: 'this router cannot make an SSH key (it has no dropbearkey, or one without Ed25519)' };
 		}
 	},
 

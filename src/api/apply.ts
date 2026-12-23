@@ -13,7 +13,7 @@
 
 import * as uci from './uci';
 import { isHostName } from '../lib/ip';
-import { canConfirm, expireSession, getSession, saveSession, SessionExpiredError, TransportError, UbusError, UbusStatus, type Session } from './ubus';
+import { canConfirm, expireSession, getSession, MAX_SESSION_TIMEOUT_MS, saveSession, SessionExpiredError, TransportError, UbusError, UbusStatus, type Session } from './ubus';
 
 export interface ApplyPlan {
   /** Packages that were staged; reverted if the router rolls back. */
@@ -335,7 +335,8 @@ function cleanHandoff(raw: unknown, now: number): Handoff | null {
   if (typeof h.from !== 'string' || !HOST.test(h.from)) return null;
   if (!Array.isArray(h.packages) || !h.packages.every((p) => typeof p === 'string' && PKG.test(p))) return null;
   const returnTo = typeof h.returnTo === 'string' && ROUTE.test(h.returnTo) ? h.returnTo : '/';
-  const timeoutMs = typeof s.timeoutMs === 'number' && s.timeoutMs >= 60_000 && s.timeoutMs <= 3_600_000 ? s.timeoutMs : 300_000;
+  const timeoutMs =
+    typeof s.timeoutMs === 'number' && s.timeoutMs >= 60_000 && s.timeoutMs <= MAX_SESSION_TIMEOUT_MS ? s.timeoutMs : 300_000;
   const username = typeof s.username === 'string' && /^[a-z0-9_]{1,32}$/.test(s.username) ? s.username : '';
   return {
     // The role comes from the router (acceptHandoff), never from the link.

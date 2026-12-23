@@ -1,5 +1,5 @@
 import type { ComponentChildren, JSX } from 'preact';
-import { useId } from 'preact/hooks';
+import { useEffect, useId } from 'preact/hooks';
 
 // Shared presentational primitives: flat cards with 1px borders, dense 13px
 // type, one brand blue for actions. Color carries meaning (status, live data),
@@ -23,6 +23,13 @@ export function Page({
   actions?: ComponentChildren;
   children: ComponentChildren;
 }) {
+  // The browser tab names the page; leaving it (sign-out) puts back the plain name.
+  useEffect(() => {
+    document.title = `${title} · netui`;
+    return () => {
+      document.title = 'netui';
+    };
+  }, [title]);
   return (
     <div class="flex min-h-full flex-col">
       <header class="flex min-h-14 flex-wrap items-center gap-3 px-4 pt-6 pb-4 md:px-8">
@@ -302,7 +309,12 @@ export function Tabs<T extends string>({
   flush?: boolean;
 }) {
   return (
-    <div role="tablist" class={cx('flex gap-5 overflow-x-auto border-b border-line', !flush && 'px-5')}>
+    // The rule is an inset shadow, under the tabs: a tab reaching below the bar
+    // (to cover a border) made the scroll box scroll up and down too.
+    <div
+      role="tablist"
+      class={cx('flex gap-5 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--line)]', !flush && 'px-5')}
+    >
       {tabs.map((t) => (
         <button
           key={t.value}
@@ -311,7 +323,7 @@ export function Tabs<T extends string>({
           aria-selected={t.value === value}
           onClick={() => onChange(t.value)}
           class={cx(
-            '-mb-px h-10 shrink-0 border-b-2 text-[13px] whitespace-nowrap transition-colors',
+            'h-10 shrink-0 border-b-2 text-[13px] whitespace-nowrap transition-colors',
             t.value === value ? 'border-accent font-medium text-fg' : 'border-transparent text-muted hover:text-fg',
           )}
         >

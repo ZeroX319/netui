@@ -306,7 +306,9 @@ export class DemoRouter {
     if (!user || !str(args.password)) return [UbusStatus.PERMISSION_DENIED];
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
     this.sessions.set(id, { username, readOnly: user.role === 'viewer' });
-    return [0, { ubus_rpc_session: id, timeout: 3600, expires: 3600, acls: {}, data: { username } }];
+    // Demo sessions never expire; answer with the timeout asked for, like rpcd.
+    const timeout = typeof args.timeout === 'number' && args.timeout > 0 ? args.timeout : 3600;
+    return [0, { ubus_rpc_session: id, timeout, expires: timeout, acls: {}, data: { username } }];
   }
 
   /** A session made without the login screen, so visitors land on the dashboard. */
@@ -1317,7 +1319,14 @@ export class DemoRouter {
         return clone(mwanFixture);
       },
       'file.exec': (a) => this.exec(String(a.command), list(a.params)),
-      'netui.devices.list': () => ({ devices: this.aps.map((a) => ({ ...clone(a.device), release: `OpenWrt ${a.node.firmware.installed} ${BOARD.revision}` })) }),
+      'netui.devices.list': () => ({
+        devices: this.aps.map((a) => ({
+          ...clone(a.device),
+          release: `OpenWrt ${a.node.firmware.installed} ${BOARD.revision}`,
+          // A managed access point has the gateway's SSH key.
+          ssh_key: !a.device.monitor,
+        })),
+      }),
       'netui.devices.discover': () => ({ devices: clone(this.pending) }),
       'netui.devices.adopt': (a) => {
         const p = this.pending.find((d) => d.ip === str(a.ip));
@@ -1365,6 +1374,10 @@ export class DemoRouter {
         this.aps.find((d) => d.device.mac === str(a.mac))?.device.monitor
           ? { error: 'it is monitored only: its root password is still its own' }
           : { username: 'netui_gw', password: 'demo-ap-password' },
+      'netui.devices.ssh_key': (a) =>
+        this.aps.find((d) => d.device.mac === str(a.mac))?.device.monitor
+          ? { error: 'it is monitored only: netui does not sign in to it' }
+          : { key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGRlbW8tZ2F0ZXdheS1rZXktbm90LWEtcmVhbC1vbmUtMDAw netui-gateway' },
       'netui.devices.call': (a) => this.relay(a),
       // Reads only on the router (its READS table); the demo relays whatever is asked.
       'netui.devices.batch': (a) => {
@@ -1552,6 +1565,7 @@ const WRITES = new Set([
   'netui.devices.sync',
   'netui.devices.rename',
   'netui.devices.credentials',
+  'netui.devices.ssh_key',
   'netui.packages.install',
   'netui.packages.remove',
   'netui.history.begin',

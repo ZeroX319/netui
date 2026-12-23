@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { andList, formatBitrate, formatBytes, formatDuration, formatPercent } from './format';
+import { andList, compactRate, formatBitrate, formatBytes, formatDuration, formatPercent } from './format';
 
 describe('format', () => {
   it('formats bytes in binary units', () => {
@@ -35,5 +35,16 @@ describe('andList', () => {
     expect(andList(['a'])).toBe('a');
     expect(andList(['a', 'b'])).toBe('a and b');
     expect(andList(['a', 'b', 'c'])).toBe('a, b and c');
+  });
+});
+
+describe('compactRate', () => {
+  it('fits a bit rate in a port tile', () => {
+    expect(compactRate(null)).toBe('—');
+    expect(compactRate(10)).toBe('0');
+    expect(compactRate(105_000)).toBe('840K');
+    expect(compactRate(1_500_000)).toBe('12M');
+    expect(compactRate(150_000)).toBe('1.2M');
+    expect(compactRate(125_000_000)).toBe('1G');
   });
 });

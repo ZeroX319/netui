@@ -36,8 +36,12 @@ export interface CallRecord {
 const clone = <T,>(v: T): T => structuredClone(v);
 
 // libubus status codes, mirrored from api/ubus.ts.
-const UbusStatus = { NOT_FOUND: 4, NO_DATA: 5, PERMISSION_DENIED: 6, METHOD_NOT_FOUND: 3 } as const;
+export const UbusStatus = { NOT_FOUND: 4, NO_DATA: 5, PERMISSION_DENIED: 6, METHOD_NOT_FOUND: 3 } as const;
 let UbusError: typeof Ubus.UbusError;
+
+/** Error of the real api/ubus module, for fake read handlers (which must not import api/ubus at runtime). */
+export const ubusError = (status: number, object: string, method: string): Ubus.UbusError =>
+  new UbusError(status, object, method);
 
 export class FakeRouter {
   configs: Record<string, UciConfig>;

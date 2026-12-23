@@ -119,11 +119,44 @@ export interface Session {
   readOnly?: boolean;
 }
 
+/**
+ * How long a session may sit unused before rpcd ends it, in seconds. Open
+ * pages poll, so this is the time a tab can spend in the background (polling
+ * stops there) or a computer asleep. rpcd fixes it when the session is made,
+ * so "Keep me signed in" is chosen at sign-in and remembered per browser.
+ * 300 s is rpcd's default.
+ */
+export const SESSION_TIMEOUT_S = 300;
+export const KEEP_SIGNED_IN_TIMEOUT_S = 86_400;
+/** The longest a session can last unused: a handoff link cannot claim more (api/apply.ts). */
+export const MAX_SESSION_TIMEOUT_MS = KEEP_SIGNED_IN_TIMEOUT_S * 1000;
+const KEEP_KEY = 'netui.keepSignedIn';
+
+export function getKeepSignedIn(): boolean {
+  try {
+    return localStorage.getItem(KEEP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setKeepSignedIn(keep: boolean): void {
+  try {
+    if (keep) localStorage.setItem(KEEP_KEY, '1');
+    else localStorage.removeItem(KEEP_KEY);
+  } catch {
+    // Private mode: the choice applies to this sign-in only.
+  }
+}
+
 /** Receives an optional explanation to show on the login screen. */
 type ExpiredListener = (notice?: string) => void;
 const expiredListeners = new Set<ExpiredListener>();
+/** From Sign Out until the next session: a call refused or attempted then is no expiry to report. */
+let signedOut = false;
 
 export function saveSession(s: Session): void {
+  signedOut = false;
   sessionStorage.setItem(STORAGE_KEY, JSON.stringify(s));
 }
 
@@ -156,6 +189,7 @@ export function clearSession(): void {
  */
 export async function signOut(): Promise<void> {
   const s = getSession();
+  signedOut = true;
   clearSession();
   if (!s) return;
   try {
@@ -177,8 +211,16 @@ export function expireSession(notice?: string): void {
   for (const l of expiredListeners) l(notice);
 }
 
-function sessionLost(cause: unknown, defer: boolean): SessionExpiredError {
-  if (!defer) expireSession();
+/**
+ * `sent`: the session the refused request went out with. Only that session
+ * can be lost: a poll answered after Sign Out (which ends the session on the
+ * router at once), or after a new sign-in replaced it, must neither show
+ * "session expired" nor drop the new session.
+ */
+function sessionLost(cause: unknown, defer: boolean, sent?: Session): SessionExpiredError {
+  const current = sent && getSession();
+  const stale = signedOut || (!!current && current.id !== sent?.id);
+  if (!defer && !stale) expireSession();
   return new SessionExpiredError({ cause });
 }
 
@@ -189,7 +231,7 @@ function sessionLost(cause: unknown, defer: boolean): SessionExpiredError {
  */
 async function authFailure(s: Session, cause: unknown, defer: boolean, object: string, method: string): Promise<Error> {
   if (s.readOnly && (await sessionAlive(s.id))) return new ReadOnlyError(object, method);
-  return sessionLost(cause, defer);
+  return sessionLost(cause, defer, s);
 }
 
 async function sessionAlive(sid: string): Promise<boolean> {
@@ -502,9 +544,10 @@ async function readOnly(sid: string): Promise<boolean> {
   }
 }
 
-export async function login(username: string, password: string): Promise<Session> {
+/** `idleSeconds`: the idle timeout; rpcd's own default (300 s) when omitted. */
+export async function login(username: string, password: string, idleSeconds?: number): Promise<Session> {
   const raw = await post(
-    makeRequest(NULL_SESSION, 'session', 'login', { username, password }),
+    makeRequest(NULL_SESSION, 'session', 'login', { username, password, ...(idleSeconds ? { timeout: idleSeconds } : {}) }),
     DEFAULT_TIMEOUT_MS,
   );
   const r = decode(raw as RpcResponse, 'session', 'login');

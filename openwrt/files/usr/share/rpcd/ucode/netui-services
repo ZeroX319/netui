@@ -44,6 +44,18 @@ import { readfile, writefile, mkdir, access, unlink, popen, open, lsdir } from '
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 
+// One call on a connection of its own, closed again. ucode's ubus module
+// (since 2026-10) frees a connection only on disconnect(): without it rpcd
+// keeps one socket per call until ubusd runs out of descriptors.
+function ubus_call(object, method, args) {
+	const u = connect();
+	if (!u)
+		return null;
+	const r = u.call(object, method, args ?? {});
+	u.disconnect();
+	return r;
+}
+
 const RUN = '/var/run/netui-services';
 const ADBLOCK = '/etc/init.d/adblock-fast';
 const OPENNDS = '/etc/init.d/opennds';
@@ -91,7 +103,7 @@ const methods = {
 		call: function() {
 			if (!access(ADBLOCK))
 				return { installed: false };
-			const d = connect()?.call('service', 'list', { name: 'adblock-fast' })?.['adblock-fast']?.data;
+			const d = ubus_call('service', 'list', { name: 'adblock-fast' })?.['adblock-fast']?.data;
 			return {
 				installed: true,
 				busy: running('adblock'),
@@ -264,7 +276,7 @@ methods.tunnel = {
 		const token = s?.token ?? '';
 		// The tunnel's ID is in the token (base64 JSON: account a, tunnel t, secret s).
 		const id = length(token) ? parse(b64dec(token) ?? '')?.t : null;
-		const inst = connect()?.call('service', 'list', { name: 'cloudflared' })?.cloudflared?.instances?.cloudflared;
+		const inst = ubus_call('service', 'list', { name: 'cloudflared' })?.cloudflared?.instances?.cloudflared;
 		const up = !!inst?.running;
 		const log = s?.logfile ? tunnel_log(s.logfile) : { metrics: null, error: null, locations: [] };
 		let ready = null, connector = null;
@@ -309,6 +321,7 @@ methods.clock = {
 					break;
 				}
 		}
+		u?.disconnect();
 		return { running: on };
 	}
 };
@@ -384,6 +397,7 @@ methods.firewall = {
 				add(spec, ifc.interface, `ubus:${ifc.interface}[${ifc.proto}] ${spec?.type ?? 'rule'} ${n++}`);
 		}
 		const services = u?.call('service', 'get_data', { type: 'firewall' }) ?? {};
+		u?.disconnect();
 		for (let svc, data in services) {
 			let n = 0;
 			for (let spec in (type(data?.firewall) == 'array' ? data.firewall : []))

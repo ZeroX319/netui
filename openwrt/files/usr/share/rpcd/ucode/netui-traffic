@@ -43,9 +43,17 @@ const methods = {
 				fd = popen('/usr/sbin/conntrack -L -o extended 2>/dev/null');
 			if (!fd)
 				return { error: 'The connection table is not available' };
-			const r = conntrack.read(fd, { time_ms: TIME_MS, max_bytes: MAX_BYTES });
+			let r = null;
+			try {
+				r = conntrack.read(fd, { time_ms: TIME_MS, max_bytes: MAX_BYTES });
+			}
+			catch (e) {
+			}
+			// Closed on every path: rpcd lives on, so an open handle is never let go.
 			// A pipe is left unread on purpose: conntrack stops on the closed pipe.
 			fd.close();
+			if (!r)
+				return { error: 'The connection table could not be read' };
 			return { total, partial: r.partial, text: r.text };
 		}
 	},

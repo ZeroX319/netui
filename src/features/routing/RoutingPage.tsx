@@ -635,8 +635,8 @@ function DnsSettingsCard({ dhcp, fw, network }: { dhcp: UciConfig; fw?: UciConfi
       {fw && elsewhere.length > 0 && (
         <p class="pb-2 text-xs text-muted">
           {elsewhere.join(' and ').replace(/^./, (c) => c.toUpperCase())} already {elsewhere.length > 1 ? 'send' : 'sends'}{' '}
-          devices’ DNS to the router through {elsewhere.length > 1 ? 'their' : 'its'} own setting, whether this switch is on or
-          off.
+          devices’ DNS to the router, and {elsewhere.length > 1 ? 'block' : 'blocks'} DNS over TLS, through{' '}
+          {elsewhere.length > 1 ? 'their' : 'its'} own “Send devices' DNS to the router” switch, whether this one is on or off.
         </p>
       )}
       <ToggleRow

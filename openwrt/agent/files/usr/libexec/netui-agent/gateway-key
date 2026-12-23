@@ -1,0 +1,112 @@
+#!/bin/sh
+# The netui gateway's SSH public key among root's authorized keys (dropbear).
+# The gateway signs in with it to update netui-agent, so that also works
+# where signing in with a password is off. One line, known by its comment:
+#
+#   ssh-ed25519 <key> netui-gateway
+#
+#   gateway-key set "ssh-ed25519 <key>"
+#                         add the key, in place of a gateway's key from before
+#   gateway-key remove    take the gateway's key out again
+#   gateway-key hostkeys  print this router's SSH host keys ("<type> <key>"),
+#                         for the gateway to sign in only to this router
+#
+# Every other line of the file stays exactly as it is, and the file is only
+# replaced by one that was written out whole. Exit 2: not a key; 3: dropbear
+# is not the SSH server here, or cannot use such a key; 1: the file could not
+# be written (it is as it was).
+
+FILE=/etc/dropbear/authorized_keys
+MARK=netui-gateway
+# An Ed25519 public key in SSH's encoding: always these 68 characters.
+KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}'
+# (Also with blanks or a carriage return after it: a line added by hand.)
+MARKED="^ssh-ed25519 [A-Za-z0-9+/]+=* $MARK[[:space:]]*\$"
+# A link to a file elsewhere (/root/.ssh, say): that file is written, the
+# link stays.
+linked=
+if [ -L "$FILE" ]; then
+	linked=1
+	FILE=$(readlink -f "$FILE" 2>/dev/null) || exit 1
+	[ -n "$FILE" ] || exit 1
+fi
+
+# The SSH server's processes: root's, running dropbear itself under its own
+# name. (Not whatever else calls itself dropbear: its key files would be
+# taken for this router's.)
+servers() {
+	for pid in $(pidof dropbear); do
+		[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = /usr/sbin/dropbear ] || continue
+		[ "$(awk '/^Uid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null)" = 0 ] || continue
+		case "$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | head -n 1)" in
+			dropbear | */dropbear) echo "$pid" ;;
+		esac
+	done
+}
+
+# The file without the gateway's line, then `$1` (if any) as the gateway's.
+write() {
+	umask 077
+	tmp="$FILE.netui.$$"
+	kept=0
+	[ -f "$FILE" ] && kept=$(grep -c -v -E "$MARKED" "$FILE")
+	# A file that could not be read has no count: it stays as it is.
+	case "$kept" in
+		'' | *[!0-9]*) return 1 ;;
+	esac
+	: >"$tmp" || return 1
+	if [ "$kept" -gt 0 ]; then
+		grep -v -E "$MARKED" "$FILE" >>"$tmp" || { rm -f "$tmp"; return 1; }
+	fi
+	if [ -n "$1" ]; then
+		echo "$1 $MARK" >>"$tmp" || { rm -f "$tmp"; return 1; }
+		kept=$((kept + 1))
+	fi
+	# Every line must have arrived: a full disk can write less than asked, and
+	# what is short here would replace the keys someone signs in with.
+	[ "$(wc -l <"$tmp")" -eq "$kept" ] || { rm -f "$tmp"; return 1; }
+	if [ -f "$FILE" ] && cmp -s "$tmp" "$FILE"; then
+		rm -f "$tmp"
+		return 0
+	fi
+	# Nothing left: no file, as before the gateway's key made one.
+	if [ "$kept" -eq 0 ] && [ -z "$linked" ]; then
+		rm -f "$tmp" "$FILE"
+		return 0
+	fi
+	chmod 600 "$tmp" && mv -f "$tmp" "$FILE" || { rm -f "$tmp"; return 1; }
+}
+
+case "$1" in
+set)
+	echo "$2" | grep -q -x -E "$KEY" || exit 2
+	# Only where dropbear is what answers SSH, and can use an Ed25519 key
+	# (builds for the smallest routers leave that out).
+	[ -d /etc/dropbear ] && [ -n "$(servers)" ] || exit 3
+	dropbearkey 2>&1 | grep -q ed25519 || exit 3
+	write "$2"
+	;;
+remove)
+	[ -f "$FILE" ] || exit 0
+	grep -q -E "$MARKED" "$FILE" || exit 0
+	write ''
+	;;
+hostkeys)
+	command -v dropbearkey >/dev/null || exit 3
+	pids=$(servers)
+	[ -n "$pids" ] || exit 3
+	# The key files dropbear runs with (-r), else the ones it uses by itself.
+	files=$(for pid in $pids; do
+		tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | awk 'r { print; r = 0 } $0 == "-r" { r = 1 }'
+	done | sort -u)
+	[ -n "$files" ] || files=$(ls /etc/dropbear/dropbear_*_host_key 2>/dev/null)
+	echo "$files" | while IFS= read -r f; do
+		[ -f "$f" ] && dropbearkey -y -f "$f" 2>/dev/null | grep -E '^(ssh-|ecdsa-)' | cut -d' ' -f1,2
+	done
+	exit 0
+	;;
+*)
+	echo "usage: gateway-key set <key>|remove|hostkeys" >&2
+	exit 2
+	;;
+esac

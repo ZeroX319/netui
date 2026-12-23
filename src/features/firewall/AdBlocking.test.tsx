@@ -49,6 +49,26 @@ describe('ad blocking', () => {
     expect(router.calls.some((x) => x.object === 'netui.services' && x.method === 'adblock_apply')).toBe(false);
   }, 12_000);
 
+  it('leaves devices their own DNS when asked to, without downloading the lists again (issue #25)', async () => {
+    const cfg = router.configs['adblock-fast']!;
+    cfg.config!.enabled = '1';
+    // Running as set up: a list is on, so the switch is the only change.
+    Object.values(cfg).find((x) => x.name === 'Hagezi - Pro')!.enabled = '1';
+    const c = await card();
+    const sw = (await within(c).findByRole('switch', { name: "Send devices' DNS to the router" })) as HTMLInputElement;
+    expect(sw.checked).toBe(true);
+    expect(c.textContent).toMatch(/In the firewall zone lan: .*DNS over TLS is blocked/);
+    fireEvent.click(sw);
+    expect(c.textContent).toMatch(/keep using it/);
+    fireEvent.click(within(c).getByRole('button', { name: 'Apply Changes' }));
+    await applyReviewed();
+    const after = router.configs['adblock-fast']!.config!;
+    expect(after).toMatchObject({ enabled: '1', force_dns: '0' });
+    expect(after.netui_force_dns).toBeUndefined();
+    expect(router.writes().filter((w) => w.args.config === 'adblock-fast')).toHaveLength(1);
+    expect(router.calls.some((x) => x.object === 'netui.services' && x.method === 'adblock_apply')).toBe(false);
+  }, 12_000);
+
   it('does not accept a bad domain', async () => {
     const c = await card();
     fireEvent.click(await within(c).findByRole('switch', { name: 'Block ads and trackers' }));

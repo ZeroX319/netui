@@ -314,6 +314,15 @@ describe('handoff', () => {
     expect(take({ ...valid(now), session: { ...session, id: sid, readOnly: true } })?.session.readOnly).toBeUndefined();
   });
 
+  it('keeps an idle timeout chosen at sign-in, up to the longest choice', () => {
+    const now = 1_000;
+    const timeout = (ms: number) =>
+      takeHandoff(fakeWindow(buildHandoffUrl(loc, '10.0.0.1', { ...valid(now), session: { ...session, id: sid, timeoutMs: ms } })), now)
+        ?.session.timeoutMs;
+    expect(timeout(86_400_000)).toBe(86_400_000);
+    expect(timeout(10 * 86_400_000)).toBe(300_000);
+  });
+
   it('takes the session only if the router lets it confirm, and never over a live session', async () => {
     const h = takeHandoff(fakeWindow(buildHandoffUrl(loc, '10.0.0.1', valid(Date.now()))))!;
     sessionStorage.clear();

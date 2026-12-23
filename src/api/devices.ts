@@ -9,6 +9,7 @@ import type {
   AgentPorts,
   DeviceBackup,
   DeviceCredentials,
+  GatewaySshKey,
   DevicePluginError,
   DeviceStatusMap,
   ManagedDeviceList,
@@ -164,6 +165,17 @@ export async function syncDeviceNetwork(mac: string, gw: GatewayVlans): Promise<
   if (!ops.length) return false;
   await applyOnDevice(mac, ops, NETWORK_SYNC_TIMEOUT_S);
   return true;
+}
+
+/**
+ * The gateway's SSH public key for an access point, as a line for root's
+ * authorized keys there ("ssh-ed25519 ... netui-gateway"). Managed access
+ * points get it from the gateway by themselves; this is for adding it by hand
+ * to one that cannot (an older netui-agent where signing in with a password
+ * is off).
+ */
+export async function gatewaySshKey(mac: string) {
+  return check(await call<GatewaySshKey>('netui.devices', 'ssh_key', { mac })).key!;
 }
 
 export async function deviceCredentials(mac: string) {

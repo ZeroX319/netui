@@ -1,5 +1,14 @@
 import { useState } from 'preact/hooks';
-import { LoginError, TransportError, login, type Session } from '../../api/ubus';
+import {
+  KEEP_SIGNED_IN_TIMEOUT_S,
+  LoginError,
+  SESSION_TIMEOUT_S,
+  TransportError,
+  getKeepSignedIn,
+  login,
+  setKeepSignedIn,
+  type Session,
+} from '../../api/ubus';
 import { Banner, Button } from '../../components/ui';
 
 export function LoginPage({ notice, onLogin }: { notice?: string | null; onLogin: (s: Session) => void }) {
@@ -7,13 +16,17 @@ export function LoginPage({ notice, onLogin }: { notice?: string | null; onLogin
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // How long the session survives with no page polling it (a tab in the background, a computer asleep).
+  const [keep, setKeep] = useState(getKeepSignedIn);
 
   const submit = async (e: Event) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      onLogin(await login(username, password));
+      const s = await login(username, password, keep ? KEEP_SIGNED_IN_TIMEOUT_S : SESSION_TIMEOUT_S);
+      setKeepSignedIn(keep);
+      onLogin(s);
     } catch (err) {
       setError(
         err instanceof LoginError
@@ -67,6 +80,22 @@ export function LoginPage({ notice, onLogin }: { notice?: string | null; onLogin
               value={password}
               onInput={(e) => setPassword(e.currentTarget.value)}
             />
+          </label>
+          <label class="flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              name="keep"
+              class="mt-1"
+              checked={keep}
+              onChange={(e) => setKeep(e.currentTarget.checked)}
+              aria-describedby="keep-hint"
+            />
+            <span>
+              <span class="block text-fg">Keep me signed in</span>
+              <span id="keep-hint" class="block text-xs text-muted">
+                Up to a day away. Otherwise 5 minutes.
+              </span>
+            </span>
           </label>
           <Button type="submit" variant="primary" disabled={busy} class="h-10 w-full">
             {busy ? 'Signing In…' : 'Sign In'}

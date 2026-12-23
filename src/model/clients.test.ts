@@ -221,7 +221,7 @@ describe('client details', () => {
       expect(matchesFilter(c, 'offline')).toBe(true);
       expect(matchesFilter(c, 'wired')).toBe(false);
     }
-    expect(laptop.wired).toEqual({ port: 'lan1', mesh: false, age: 2 });
+    expect(laptop.wired).toEqual({ port: 'lan1', mesh: false, age: 2, alone: true });
     expect(matchesFilter(laptop, 'wired')).toBe(true);
     expect(matchesFilter(laptop, 'offline')).toBe(false);
     expect(clientAddresses(laptop)).toEqual(['10.231.1.128']);
@@ -233,7 +233,7 @@ describe('client details', () => {
       bridge: wrxBridge.hosts,
       wifiPorts: { ap: new Set(['phy0-ap0', 'phy1-ap0']), mesh: new Set(['phy0-mesh0']) },
     });
-    expect(clients.map((c) => [c.mac, c.wired])).toEqual([['00:00:5e:00:53:01', { port: 'lan1', mesh: false, age: 2 }]]);
+    expect(clients.map((c) => [c.mac, c.wired])).toEqual([['00:00:5e:00:53:01', { port: 'lan1', mesh: false, age: 2, alone: true }]]);
   });
 
   describe('presence from the bridge table', () => {
@@ -246,6 +246,28 @@ describe('client details', () => {
       const c = seen('phy0-ap0');
       expect(c.wired).toBeUndefined();
       expect(isOffline(c)).toBe(true);
+    });
+
+    it('marks a device alone on its port, so the port counters are its traffic', () => {
+      const host = (mac: string, port: string, age = 3) => ({ mac, port, bridge: 'br-lan', age });
+      const SWITCH = '02:00:00:00:00:99';
+      const merge = (bridge: ReturnType<typeof host>[]) => mergeClients({ leases: lease(PHONE), bridge, wifiPorts: ports })[0]!.wired;
+      expect(merge([host(PHONE, 'lan2')])?.alone).toBe(true);
+      // Heard on two VLANs of the same port: still one device.
+      expect(merge([host(PHONE, 'lan2'), { ...host(PHONE, 'lan2'), bridge: 'br-iot' }])?.alone).toBe(true);
+      // A switch on that port, or another device behind it lately: not alone.
+      expect(merge([host(PHONE, 'lan2'), host(SWITCH, 'lan2', 200)])?.alone).toBeUndefined();
+      // Long gone (past the five minutes) does not count.
+      expect(merge([host(PHONE, 'lan2'), host(SWITCH, 'lan2', 400)])?.alone).toBe(true);
+      // A swconfig VLAN device carries the whole VLAN; the mesh is other routers.
+      expect(merge([host(PHONE, 'eth0.1')])?.alone).toBeUndefined();
+      expect(merge([host(PHONE, 'phy0-mesh0')])?.alone).toBeUndefined();
+    });
+
+    it('does not keep a device on a port whose cable was pulled, though the bridge still remembers it', () => {
+      const [c] = mergeClients({ leases: lease(PHONE), bridge: [{ mac: PHONE, port: 'lan3', bridge: 'br-lan', age: 20 }], wifiPorts: ports, noLink: new Set(['lan3']) });
+      expect(c!.wired).toBeUndefined();
+      expect(isOffline(c!)).toBe(true);
     });
 
     it('takes the association over a bridge entry', () => {

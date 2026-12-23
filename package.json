@@ -1,6 +1,6 @@
 {
   "name": "netui",
-  "version": "0.7.0",
+  "version": "0.7.3",
   "private": true,
   "type": "module",
   "description": "A friendly web UI for OpenWrt routers, access points and mesh WiFi",

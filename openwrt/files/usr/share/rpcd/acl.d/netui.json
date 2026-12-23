@@ -44,7 +44,7 @@
 				"luci.upnp": [ "delete_rule" ],
 				"luci.wireguard": [ "generateKeyPair", "generatePsk" ],
 				"system": [ "reboot", "validate_firmware_image" ],
-				"netui.devices": [ "adopt", "forget", "call", "batch", "sync", "rename", "credentials", "update" ],
+				"netui.devices": [ "adopt", "forget", "call", "batch", "sync", "rename", "credentials", "update", "ssh_key" ],
 				"netui.firmware": [ "check", "upgrade" ],
 				"netui.speedtest": [ "start" ],
 				"netui.ssh": [ "set_keys" ],

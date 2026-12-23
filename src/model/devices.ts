@@ -38,6 +38,9 @@ export const AGENT_RESTORE = '0.4.9';
  */
 export const AGENT_NAMES = '0.7.0';
 
+/** netui-agent that takes the gateway's SSH key over the relay (netui.agent ssh_key). */
+export const AGENT_SSH = '0.7.3';
+
 /**
  * Access points known to run a netui-agent older than `min`: online (an
  * offline one reports no version), and not just updated (the list shows the

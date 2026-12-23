@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AssocStation, DhcpLeases, HostHints, InterfaceDump, IwinfoInfo } from '../api/types';
+import type { AssocStation, DhcpLeases, HostHints, InterfaceDump, IwinfoInfo, UciConfig } from '../api/types';
 import wrxLeases from '../../test/fixtures/ubus/dl-wrx36/plain/luci-rpc.getDHCPLeases.json';
 import wrxHints from '../../test/fixtures/ubus/dl-wrx36/plain/luci-rpc.getHostHints.json';
 import wrxInfo0 from '../../test/fixtures/ubus/dl-wrx36/plain/iwinfo.info.phy0-ap0.json';
@@ -37,13 +37,15 @@ const station: AssocStation = {
   tx: { rate: 600000, packets: 5, bytes: 1000 },
 };
 
-function wrxTopology(stations: AssocStation[] = []) {
+function wrxTopology(stations: AssocStation[] = [], settings: (wireless: UciConfig) => void = () => {}) {
   const wrx = wrxFixtures('plain');
   const network = wrx.uci.network();
   const firewall = wrx.uci.firewall();
   const devices = wrx.deviceStatus();
   const subnets = localSubnets(network, firewall, wrx.ifaceDump());
-  const wifi = normalizeWifi(wrx.uci.wireless(), [
+  const wireless = wrx.uci.wireless();
+  settings(wireless);
+  const wifi = normalizeWifi(wireless, [
     { ifname: 'phy0-ap0', info: info0, stations },
     { ifname: 'phy1-ap0', info: info1, stations: [] },
   ]);
@@ -97,6 +99,22 @@ describe('buildTopology on the DL-WRX36', () => {
     expect(t.radios[1]!.clients).toEqual([]);
     expect(t.otherWireless).toEqual([]);
     expect(t.wired[0]!.clients.map((c) => c.mac)).not.toContain(PHONE);
+  });
+
+  it('calls a radio idle when it is off or nothing is set to run on it, unless a device is still on it', () => {
+    const ifacesOf = (w: UciConfig, radio: string) => Object.values(w).filter((s) => s['.type'] === 'wifi-iface' && s.device === radio);
+    expect(wrxTopology().radios.map((r) => r.idle)).toEqual([false, false]);
+    // Switched off.
+    expect(wrxTopology([], (w) => void (w.radio1!.disabled = '1')).radios.map((r) => r.idle)).toEqual([false, true]);
+    // On, but its only WiFi network is off (a fresh 25.12 install).
+    const networksOff = wrxTopology([], (w) => ifacesOf(w, 'radio0').forEach((s) => (s.disabled = '1')));
+    expect(networksOff.radios[0]).toMatchObject({ enabled: true, idle: true, ssids: [] });
+    // Carrying only the mesh: in use.
+    const meshOnly = wrxTopology([], (w) => ifacesOf(w, 'radio0').forEach((s) => (s.mode = 'mesh')));
+    expect(meshOnly.radios[0]).toMatchObject({ idle: false, ssids: [] });
+    // Off in the settings (not applied yet) while a phone is still on it.
+    const stillServing = wrxTopology([station], (w) => void (w.radio0!.disabled = '1'));
+    expect(stillServing.radios[0]).toMatchObject({ enabled: false, idle: false, clients: [expect.objectContaining({ mac: PHONE })] });
   });
 });
 

@@ -35,7 +35,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
 
     await screen.findByRole('heading', { name: 'Dashboard' });
-    expect(ubus.login).toHaveBeenCalledWith('netui', 'pw');
+    expect(ubus.login).toHaveBeenCalledWith('netui', 'pw', 300);
   });
 
   it('shows a credential error on LoginError', async () => {

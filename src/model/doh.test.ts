@@ -19,8 +19,8 @@ const CLEAN = {
 describe('DNS over HTTPS', () => {
   it('reads the package as installed: running with two resolvers', () => {
     const d = normalizeDoh(cfg(), active());
-    expect(d).toEqual({ active: true, urls: ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'] });
-    expect(dohDraft(d)).toEqual({ enabled: true, provider: 'cloudflare', customUrl: '' });
+    expect(d).toEqual({ active: true, urls: ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'], force: true, forceZones: ['lan'] });
+    expect(dohDraft(d)).toEqual({ enabled: true, provider: 'cloudflare', customUrl: '', force: true });
     expect(normalizeDoh(cfg(), stopped()).active).toBe(false);
   });
 
@@ -44,9 +44,40 @@ describe('DNS over HTTPS', () => {
     expect(dohOps(on, d, cfg(), stopped(), true)).toEqual([
       { op: 'set', config: 'https-dns-proxy', section: 'config', values: { force_dns: '0', netui_force_dns: '1' } },
     ]);
+    // Running: dnsmasq's section is put back first, as the proxy restarts (model/doh.ts).
+    const running = normalizeDoh(cfg(), active());
+    expect(dohOps(dohDraft(running), running, cfg(), active(), true)).toEqual([
+      { op: 'set', config: 'https-dns-proxy', section: 'config', values: { force_dns: '0', netui_force_dns: '1' } },
+      CLEAN,
+    ]);
+    // Already off (the user's choice): left alone, no mark.
     const off = cfg();
     off.config!.force_dns = '0';
-    expect(dohOps(on, d, off, stopped(), true)).toEqual([]);
+    expect(dohOps({ ...on, force: false }, d, off, stopped(), true)).toEqual([]);
+  });
+
+  it('leaves devices their own DNS when asked to (issue #25)', () => {
+    const d = normalizeDoh(cfg(), active());
+    expect(d.force).toBe(true);
+    const off = { ...dohDraft(d), force: false };
+    expect(dohOps(off, d, cfg(), active())).toEqual([
+      { op: 'set', config: 'https-dns-proxy', section: 'config', values: { force_dns: '0' } },
+      CLEAN,
+    ]);
+    expect(dohSwitch(off, d)).toBeUndefined();
+    const c = cfg();
+    c.config!.force_dns = '0';
+    const now = normalizeDoh(c, active());
+    expect(now.force).toBe(false);
+    expect(dohOps(dohDraft(now), now, c, active())).toEqual([]);
+    expect(dohOps({ ...dohDraft(now), force: true }, now, c, active())[0]).toEqual({
+      op: 'set',
+      config: 'https-dns-proxy',
+      section: 'config',
+      values: { force_dns: '1' },
+    });
+    // Switched off: not written, whatever the draft says.
+    expect(dohOps({ ...dohDraft(now), enabled: false, force: true }, now, c, active())).toEqual([CLEAN]);
   });
 
   it('switches on with nothing to write, or with a new provider', () => {
@@ -97,6 +128,6 @@ describe('DNS over HTTPS', () => {
   it('reads a custom resolver back as custom', () => {
     const c = cfg();
     c.cfg022d79!.resolver_url = 'https://doh.example/dns-query';
-    expect(dohDraft(normalizeDoh(c, stopped()))).toEqual({ enabled: false, provider: 'custom', customUrl: 'https://doh.example/dns-query' });
+    expect(dohDraft(normalizeDoh(c, stopped()))).toEqual({ enabled: false, provider: 'custom', customUrl: 'https://doh.example/dns-query', force: true });
   });
 });

@@ -146,11 +146,11 @@ function GatewayPorts({ sw, network }: { sw: Switch; network: UciConfig | undefi
               <span class="text-muted">{sw.vlanFiltering ? `VLAN filtering · ${sw.vlans.length} VLANs` : 'Plain bridge, no VLANs'}</span>
             }
           >
-            <PortPanel sw={sw} ports={sw.ports} selected={selected} onSelect={toggle} />
+            <PortPanel sw={sw} ports={sw.ports} selected={selected} onSelect={toggle} live />
             <NetworkLegend sw={sw} vids={vids} />
           </Card>
           <Card flush>
-            <PortTable sw={sw} ports={sw.ports} vids={vids} selected={selected} onSelect={toggle} />
+            <PortTable sw={sw} ports={sw.ports} vids={vids} selected={selected} onSelect={toggle} live />
           </Card>
         </div>
       )}

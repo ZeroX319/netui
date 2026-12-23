@@ -4,7 +4,7 @@
 
 import type { UciConfig } from '../api/types';
 import { bool, diffSection, list, sectionsOfType, str, type UciOp } from '../api/uci';
-import { FORCE_MARK } from './contentFilter';
+import { forceZones, packageForceOps, wantsForce } from './contentFilter';
 
 /** Allowed by the stock config so lists hosted there can download; always kept. */
 const REQUIRED_ALLOWED = ['cdn.jsdelivr.net'];
@@ -25,9 +25,14 @@ export interface Adblock {
   lists: AdblockList[];
   allowed: string[];
   blocked: string[];
+  /** Devices' own DNS sent to the router (and DNS over TLS refused); see wantsForce. */
+  force: boolean;
+  /** The firewall zones that covers. */
+  forceZones: string[];
 }
 
-export function readAdblock(cfg: UciConfig): Adblock {
+/** `filtered`: some network has Content Filtering (force DNS is then the user's wish, not the state). */
+export function readAdblock(cfg: UciConfig, filtered = false): Adblock {
   const c = cfg.config;
   return {
     enabled: bool(c?.enabled, false),
@@ -36,6 +41,8 @@ export function readAdblock(cfg: UciConfig): Adblock {
       .map((s) => ({ section: s['.name'], name: str(s.name) ?? str(s.url) ?? s['.name'], size: Number(str(s.size) ?? 0), enabled: bool(s.enabled, false) })),
     allowed: list(c?.allowed_domain).filter((d) => !REQUIRED_ALLOWED.includes(d)),
     blocked: list(c?.blocked_domain),
+    force: wantsForce(c, filtered),
+    forceZones: forceZones('adblock-fast', c),
   };
 }
 
@@ -46,6 +53,8 @@ export interface AdblockDraft {
   /** One domain per line (or comma separated). */
   allowed: string;
   blocked: string;
+  /** Send devices' own DNS to the router (the package's force_dns). */
+  force: boolean;
 }
 
 export function adblockDraft(a: Adblock): AdblockDraft {
@@ -56,6 +65,7 @@ export function adblockDraft(a: Adblock): AdblockDraft {
     lists: on.length ? on : fallback ? [fallback] : [],
     allowed: a.allowed.join('\n'),
     blocked: a.blocked.join('\n'),
+    force: a.force,
   };
 }
 
@@ -75,18 +85,17 @@ export function validateAdblock(d: AdblockDraft): Partial<Record<keyof AdblockDr
 /**
  * `filtered`: some network uses Cloudflare's filtering DNS (Content
  * Filtering). adblock-fast's "force DNS" would redirect those devices' DNS to
- * the router and quietly drop that filter, so it is turned off then.
+ * the router and quietly drop that filter, so it stays off then.
  */
 export function adblockOps(d: AdblockDraft, cfg: UciConfig, filtered: boolean): UciOp[] {
   const c = cfg.config;
   const keep = list(c?.allowed_domain).filter((x) => REQUIRED_ALLOWED.includes(x));
   const ops = diffSection('adblock-fast', 'config', c, {
     enabled: d.enabled ? '1' : '0',
-    // Marked so turning the last filter off turns it on again (model/contentFilter.ts).
-    ...(filtered && bool(c?.force_dns, true) ? { force_dns: '0', [FORCE_MARK]: '1' } : {}),
     allowed_domain: [...keep, ...domains(d.allowed).filter((x) => !keep.includes(x))],
     blocked_domain: domains(d.blocked),
   });
+  ops.push(...packageForceOps('adblock-fast', c, d.force, filtered));
   for (const l of readAdblock(cfg).lists) {
     ops.push(...diffSection('adblock-fast', l.section, cfg[l.section], { enabled: d.lists.includes(l.section) ? '1' : '0' }));
   }

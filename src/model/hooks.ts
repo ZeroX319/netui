@@ -115,6 +115,7 @@ export function useClients() {
         bridge: wifiPorts && bridge.data,
         wifiPorts,
         aps: apBridges,
+        noLink: devices.data ? new Set(Object.keys(devices.data).filter((d) => devices.data![d]!.carrier === false)) : undefined,
       }),
     [leases.data, hints.data, dhcp.data, wifi, blocks, limits, devices.data, subnets, apAssoc, bridge.data, wifiPorts, apBridges],
   );
@@ -169,7 +170,8 @@ export function useEvents(refetchInterval?: number | false) {
 // --- Clients / Insights -----------------------------------------------------
 
 import { useEffect as useEffectCI, useState as useStateCI } from 'preact/hooks';
-import { stationRate, useConntrack } from '../api/queries';
+import { portRate, stationRate, useConntrack, useDevices as useDevicesCI } from '../api/queries';
+import { POLL_INTERVAL_MS } from '../lib/throughput';
 import { clientAddresses, isOffline, withRadioInfo, type Client } from './clients';
 import { localPredicate, traffic } from './traffic';
 
@@ -184,14 +186,19 @@ export interface ClientRate {
 
 /**
  * A client's current throughput, the same figure everywhere (Client
- * Devices, Insights): on WiFi from the station's counters, which see every
- * frame (connection counters miss offloaded flows and can stay at zero);
- * otherwise from its connections. A device that is gone has none.
+ * Devices, Insights, Topology): on WiFi from the station's counters, which see
+ * every frame (connection counters miss offloaded flows and can stay at
+ * zero); wired and alone on one of this router's ports, from that port's
+ * counters (same reason); otherwise from its connections. A device that is
+ * gone has none.
  */
 export function clientRate(c: Client): ClientRate | undefined {
   if (isOffline(c)) return undefined;
   const st = c.wireless && stationRate(c.mac);
   if (st && (st.down != null || st.up != null)) return { down: st.down, up: st.up, both: (st.down ?? 0) + (st.up ?? 0) };
+  const port = !c.wireless && c.wired?.alone && !c.wired.ap ? portRate(c.wired.port) : undefined;
+  // From the port's view tx is what goes to the device: its download.
+  if (port && (port.rx != null || port.tx != null)) return { down: port.tx, up: port.rx, both: (port.tx ?? 0) + (port.rx ?? 0) };
   const t = traffic.host(clientAddresses(c));
   return t && { both: t.rate };
 }
@@ -207,6 +214,8 @@ export function useClientDetails(opts: { traffic?: boolean } = {}) {
   const live = useWifiState({ assoc: true });
   const ifaces = useInterfaces();
   const ct = useConntrack(opts.traffic ?? true);
+  // Port counters every 3 s: the rate of a device alone on a port (clientRate).
+  useDevicesCI(POLL_INTERVAL_MS);
   const [, bump] = useStateCI(0);
 
   const isLocal = useMemo(() => {

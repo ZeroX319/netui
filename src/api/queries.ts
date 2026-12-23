@@ -250,6 +250,12 @@ function sampleDevices(data: DeviceStatusMap, at: number): void {
   for (const f of subscribers) f();
 }
 
+/** Latest rate of a port's counters, bytes/s, from the port's view (rx = from the device behind it). */
+export function portRate(device: string): { rx: number | null; tx: number | null } | undefined {
+  const p = series.get(device)?.latest();
+  return p && { rx: p.rx, tx: p.tx };
+}
+
 /**
  * Poll network.device status every 3 s while visible and return the rate
  * series for `device` in uPlot's aligned form. Re-renders on every reading.
@@ -726,7 +732,7 @@ export async function fetchDeviceRadios(mac: string): Promise<DeviceRadio[]> {
     fetchDeviceBridge(mac).catch(() => undefined),
   ]);
   deviceBridges.set(mac, bridge);
-  return Promise.all(
+  const radios = await Promise.all(
     devices.map(async (ifname) => {
       const [info, assoc] = await Promise.all([
         relay<IwinfoInfo>(mac, 'iwinfo', 'info', { device: ifname }),
@@ -745,6 +751,10 @@ export async function fetchDeviceRadios(mac: string): Promise<DeviceRadio[]> {
       };
     }),
   );
+  // Per-station rates, as for this router's own radios (interface names can repeat between devices).
+  const at = Date.now();
+  sampleStations(radios.map((r) => ({ ifname: `${mac}/${r.ifname}`, stations: r.stations, at })));
+  return radios;
 }
 
 /**

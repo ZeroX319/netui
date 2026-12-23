@@ -40,6 +40,8 @@ export interface TopoRadio {
   width?: string;
   ssids: string[];
   clients: TopoClient[];
+  /** Nothing runs on it and no device is on it: not a branch of the network. */
+  idle: boolean;
 }
 
 export interface Topology {
@@ -108,6 +110,7 @@ export function buildTopology({ system, uplink, viaLan = false, sw, wifi, client
         .filter((c) => c.wireless && !c.wireless.ap && ifnames.has(c.wireless.ifname))
         .map(topoClient)
         .sort(byName),
+      idle: !!r.idle,
     };
   });
 
@@ -121,7 +124,11 @@ export function buildTopology({ system, uplink, viaLan = false, sw, wifi, client
     if (sameBand.length === 1) sameBand[0]!.clients.push(topoClient(c));
     else otherWireless.push(topoClient(c));
   }
-  radios.forEach((r) => r.clients.sort(byName));
+  radios.forEach((r) => {
+    r.clients.sort(byName);
+    // Still serving a device although the settings say off: it stays a branch.
+    r.idle &&= r.clients.length === 0;
+  });
 
   const groups = new Map<string, TopoClient[]>();
   // Wired devices on an access point's ports hang off that access point.

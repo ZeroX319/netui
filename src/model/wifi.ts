@@ -37,6 +37,8 @@ export interface Radio {
   ifname?: string;
   /** Network this radio joins as a client (a WiFi uplink): the radio then runs on that network's channel. */
   uplink?: { ssid: string; network?: string };
+  /** Nothing runs on it: switched off, or no enabled interface (WiFi network, uplink, mesh) uses it. */
+  idle?: boolean;
 }
 
 export interface WlanMember {
@@ -243,22 +245,25 @@ export function normalizeWifi(wireless: UciConfig, live: LiveDevice[] = []): Wif
   const masters = live.filter((d) => d.info && (d.info.mode ?? 'Master') === 'Master' && d.running !== false);
   const liveBand = (d: LiveDevice) => frequencyBand(d.info?.frequency);
 
+  const ifaces = sectionsOfType(wireless, 'wifi-iface');
   const radios: Radio[] = sectionsOfType(wireless, 'wifi-device').map((s) => {
     const band = radioBand(s);
     const dev = masters.find((d) => liveBand(d) === band);
     const tx = str(s.txpower);
+    const enabled = !bool(s.disabled, false);
     return {
       section: s['.name'],
       band,
       bandLabel: band ? BAND_LABEL[band] : s['.name'],
-      enabled: !bool(s.disabled, false),
+      enabled,
+      idle: !enabled || !ifaces.some((i) => str(i.device) === s['.name'] && !bool(i.disabled, false)),
       channel: str(s.channel) ?? 'auto',
       htmode: str(s.htmode),
       txpower: tx ? Number(tx) : undefined,
       country: str(s.country),
       live: dev?.info && { channel: dev.info.channel, txpower: dev.info.txpower, frequency: dev.info.frequency, noise: dev.info.noise },
       ifname: bool(s.disabled, false) ? undefined : dev?.ifname,
-      uplink: sectionsOfType(wireless, 'wifi-iface')
+      uplink: ifaces
         .filter((i) => str(i.device) === s['.name'] && str(i.mode) === 'sta' && !bool(i.disabled, false) && str(i.ssid))
         .map((i) => ({ ssid: str(i.ssid)!, network: list(i.network)[0] }))[0],
     };

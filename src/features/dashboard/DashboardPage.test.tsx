@@ -3,7 +3,6 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/preact';
 import { resetRouter, router } from '../../../test/fakeRouter';
 import { renderApp } from '../../../test/renderApp';
 import { wireless } from '../../../test/wireless';
-import { compactRate } from './DashboardPage';
 import { recorded, seedDevices } from '../../../test/fakeReads/devices';
 
 vi.mock('../../api/ubus', async (orig) => (await import('../../../test/fakeRouter')).fakeUbusModule(await orig()));
@@ -11,17 +10,6 @@ vi.mock('../../api/ubus', async (orig) => (await import('../../../test/fakeRoute
 beforeEach(() => {
   localStorage.clear();
   resetRouter({ wireless: wireless() });
-});
-
-describe('compactRate', () => {
-  it('fits a bit rate in a port tile', () => {
-    expect(compactRate(null)).toBe('—');
-    expect(compactRate(10)).toBe('0');
-    expect(compactRate(105_000)).toBe('840K');
-    expect(compactRate(1_500_000)).toBe('12M');
-    expect(compactRate(150_000)).toBe('1.2M');
-    expect(compactRate(125_000_000)).toBe('1G');
-  });
 });
 
 describe('Dashboard', () => {

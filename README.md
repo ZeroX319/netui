@@ -117,7 +117,7 @@ simulates a gateway and an adopted access point running OpenWrt 25.12.
 
 netui runs on OpenWrt **24.10** and **25.x / snapshots**, on any router hardware
 (the package contains no compiled code). LuCI stays installed and keeps working
-alongside it. The examples use version `0.7.0` and the router at `192.168.1.1`;
+alongside it. The examples use version `0.7.3` and the router at `192.168.1.1`;
 substitute the latest version from [Releases](https://github.com/msjonker/netui/releases)
 and your router's address.
 
@@ -175,8 +175,8 @@ on your computer and copy it to the router's `/tmp` under the short name
 (on Windows, use PowerShell):
 
 ```sh
-scp -O netui-0.7.0-r1.apk root@192.168.1.1:/tmp/netui.apk        # OpenWrt 25.x / snapshots
-scp -O netui_0.7.0-r1_all.ipk root@192.168.1.1:/tmp/netui.ipk    # OpenWrt 24.10
+scp -O netui-0.7.3-r1.apk root@192.168.1.1:/tmp/netui.apk        # OpenWrt 25.x / snapshots
+scp -O netui_0.7.3-r1_all.ipk root@192.168.1.1:/tmp/netui.ipk    # OpenWrt 24.10
 ```
 
 `-O` is needed because OpenWrt's SSH server (dropbear) does not support the newer
@@ -244,7 +244,9 @@ On the gateway, open **Devices**: the router appears under *Ready to adopt*
 lease renews; **Scan Again** checks now). Click **Adopt**, name it, and give
 its current root password (empty on a fresh install). netui then gives it a
 dedicated login and a new random root password (shown on its details page),
-and copies the gateway's WiFi networks to it. From then on every WiFi change
+and copies the gateway's WiFi networks to it. With netui-agent 0.7.3 and later
+it also adds an SSH key of the gateway's to root's authorized keys there (one
+line marked `netui-gateway`, for updating netui-agent). From then on every WiFi change
 on the gateway is copied to all access points.
 
 To find an access point at the same address every time, use **Keep this
@@ -370,7 +372,9 @@ A few notes:
   left alone.
 - **Ad blocking** blocks ads and trackers for every device through the
   router's DNS, from block lists you pick. Networks that use Content
-  Filtering keep Cloudflare's filter instead.
+  Filtering keep Cloudflare's filter instead. Like DNS over HTTPS, it
+  redirects devices' own DNS servers and blocks DNS over TLS unless that
+  switch is off.
 - **Guest portal** shows devices on one network (a guest network, not the
   LAN) a sign-in page before they get internet, with an optional session
   length and speed limit, and lists who is signed in. openNDS's
@@ -401,7 +405,8 @@ A few notes:
   from netui; one run from `/etc/cloudflared/config.yml` is shown and can be
   switched off and on.
 - **DNS over HTTPS**: netui switches https-dns-proxy on and off and picks the provider. LAN devices that use
-  their own DNS server are redirected to the router while it is on.
+  their own DNS server are redirected to the router while it is on, and DNS over TLS is blocked, unless
+  **Send devices' DNS to the router** is switched off (the package's `force_dns`).
 - **Usage history** keeps monthly usage per device and per application. By
   default nlbwmon keeps it in memory; the switch on the Usage history page
   moves it to flash so it survives a restart.
@@ -455,12 +460,35 @@ like the one `netui-passwd` creates.
   instead, and its panel suggests the HTTPS add-on. Access points with an
   older netui-agent cannot prove themselves; their panel says so.
   To update netui-agent on an access point, the gateway signs in to it over
-  SSH with the root password it set at adoption, only at an address where the
-  device proved it holds the key. It keeps the SSH host key it meets the
-  first time and afterwards sends the password only to a device with that
-  key; the first sign-in trusts the network once, like adoption does. The
-  package comes from netui's download site over HTTPS and is checked against
-  the site's SHA256SUMS.
+  SSH, only at an address where the device proved it holds the key. It signs
+  in with an SSH key of its own (Ed25519, one for each access point, made on
+  the gateway and kept in `/etc/netui/ssh` for root only), so this also works
+  where signing in with a password is off on the access point. The access
+  point (netui-agent 0.7.3 and later, with dropbear as its SSH server, built
+  with Ed25519 as all but the smallest images are) takes the public half over
+  the relay, as one line marked `netui-gateway` in
+  `/etc/dropbear/authorized_keys`; the request carries a seal made with the
+  key the access point got at adoption, so a session of the gateway's login
+  alone cannot plant an SSH key there. (An access point adopted before netui
+  0.4.1 got its key later, through that login: with netui-agent 0.7.3 such a
+  key no longer counts for this, and the access point's page says to adopt it
+  again.) In its answer, sealed the same way, the
+  access point names its SSH host keys, and the gateway signs in only to a
+  device that has one of them. Forgetting the access point, putting back its
+  settings or removing netui-agent takes the line out again, and forgetting
+  deletes the key on the gateway, so a line left on an access point that was
+  out of reach opens nothing; every other line of the file stays as it is.
+  Where the access point does not have the key yet (an older netui-agent),
+  the gateway uses the root password it set at adoption, and has the access
+  point keep the key from then on; the first such sign-in keeps the SSH host
+  key it meets and trusts the network once, like adoption does. The password
+  is never offered to a device with another host key than the access point's,
+  nor, when the access point should have the SSH key, to one whose host key
+  the gateway does not know; and a sign-in with the SSH key alone never makes
+  a host key known. Where the access point takes neither (an older
+  netui-agent, passwords off), its details page shows the key to add by hand.
+  The package comes from netui's download site over HTTPS and is checked
+  against the site's SHA256SUMS.
   A monitored access point gives the gateway a login that can only read
   (its own ACL group, `netui-agent-monitor`), and the gateway refuses to
   relay anything but reads to it, so neither side can change it.
@@ -482,7 +510,8 @@ compressed, in about 200 KB. If `df /overlay` shows at least 300 KB free, run
 **Access points.** After updating netui on the main router, the **Devices**
 page says which access points run an older netui-agent: **Update
 netui-agent** installs the newest one on them from the main router (it signs
-in to each over SSH; their WiFi stays on). It works the same when the main
+in to each over SSH with its own SSH key, or the root password netui set where
+the access point does not have the key yet; their WiFi stays on). It works the same when the main
 router can no longer talk to an access point's older netui-agent. A monitored
 access point is updated on the device itself, like netui above with
 `netui-agent.apk` or `netui-agent.ipk`. No internet on the main router? Put
@@ -535,7 +564,8 @@ delete that as well: `uci delete rpcd.netui && uci commit rpcd && /etc/init.d/rp
 
 Removing `netui-agent` from an access point leaves it working as an access
 point, with the root password netui gave it (shown on its details page in the
-gateway's netui until you forget it there). To go back to the settings it had
+gateway's netui until you forget it there); the gateway's SSH key leaves its
+authorized keys. To go back to the settings it had
 before adoption, Forget it with **Put back its settings** first, or run
 `netui-agent restore` on it; after removing the package,
 `sh /etc/netui-agent/before/restore.sh` still does it.
@@ -551,10 +581,10 @@ before adoption, Forget it with **Put back its settings** first, or run
 
 ## Release
 
-Push a tag: `git tag v0.7.0 && git push origin v0.7.0`. The Release workflow
+Push a tag: `git tag v0.7.3 && git push origin v0.7.3`. The Release workflow
 tests and builds the UI, packages it with the official OpenWrt SDK images
 (`.apk` from 25.12, `.ipk` from 24.10) and publishes both. Locally:
-`npm run build && npm run package x86-64-openwrt-25.12 0.7.0` (needs Docker).
+`npm run build && npm run package x86-64-openwrt-25.12 0.7.3` (needs Docker).
 
 ## Develop
 
@@ -644,8 +674,10 @@ probes 16 at a time without holding rpcd up, and a device that does not answer
 does not slow the device list. A second container then plays an access point
 (`test/plugins/ap.sh`, `test/plugins/relay.uc`): the gateway reaches it over
 HTTPS checked against its pinned certificate, with the TLS library and
-certificate tool of the release under test, and updates its netui-agent over
-SSH (the package manager there is a stand-in). `NETUI_AP_IMAGE=<image>` gives
+certificate tool of the release under test, gives it its SSH key and updates
+its netui-agent over SSH, with the key where signing in with a password is off
+there and with the root password where the access point does not have the key
+(the package manager there is a stand-in). `NETUI_AP_IMAGE=<image>` gives
 the access point another release than the gateway.
 
 ### Firewall packet test

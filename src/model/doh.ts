@@ -19,8 +19,11 @@
 //   it again. Switching off therefore changes nothing in its config.
 
 import type { UciConfig, UciValue } from '../api/types';
-import { diffSection, list, sectionsOfType, str, type UciOp } from '../api/uci';
-import { dnsmasqSection } from './dns';
+import { sectionsOfType, str, type UciOp } from '../api/uci';
+import { dohActive, dohDhcpCleanOps, PORT } from './dohDnsmasq';
+import { forceZones, packageForceOps, wantsForce } from './contentFilter';
+
+export { dohDhcpCleanOps } from './dohDnsmasq';
 
 export interface DohProvider {
   id: string;
@@ -65,21 +68,27 @@ export const DOH_PROVIDERS: DohProvider[] = [
 
 /** Bootstrap for a custom URL: two well-known public resolvers. */
 const CUSTOM_BOOTSTRAP = '1.1.1.1,8.8.8.8';
-const PORT = '5053';
 
 export interface Doh {
   /** Running: dnsmasq points at the proxy. */
   active: boolean;
   /** Resolver URLs, one per instance. */
   urls: string[];
+  /** Devices' own DNS sent to the router (and DNS over TLS refused); see wantsForce. */
+  force: boolean;
+  /** The firewall zones that covers. */
+  forceZones: string[];
 }
 
-export function normalizeDoh(cfg: UciConfig, dhcp: UciConfig | undefined): Doh {
+/** `filtered`: some network has Content Filtering (force DNS is then the user's wish, not the state). */
+export function normalizeDoh(cfg: UciConfig, dhcp: UciConfig | undefined, filtered = false): Doh {
   return {
-    active: list(dhcp && dnsmasqSection(dhcp)?.doh_server).length > 0,
+    active: dohActive(dhcp),
     urls: sectionsOfType(cfg, 'https-dns-proxy')
       .map((s) => str(s.resolver_url))
       .filter((u): u is string => !!u),
+    force: wantsForce(cfg.config, filtered),
+    forceZones: forceZones('https-dns-proxy', cfg.config),
   };
 }
 
@@ -88,6 +97,8 @@ export interface DohDraft {
   /** A DOH_PROVIDERS id, or 'custom'. */
   provider: string;
   customUrl: string;
+  /** Send devices' own DNS to the router (the package's force_dns). */
+  force: boolean;
 }
 
 export function dohDraft(d: Doh): DohDraft {
@@ -96,6 +107,7 @@ export function dohDraft(d: Doh): DohDraft {
     enabled: d.active,
     provider: known?.id ?? (d.urls[0] ? 'custom' : DOH_PROVIDERS[0]!.id),
     customUrl: known ? '' : (d.urls[0] ?? ''),
+    force: d.force,
   };
 }
 
@@ -114,39 +126,6 @@ export function validateDoh(d: DohDraft): Partial<Record<keyof DohDraft, string>
 
 const urlOf = (d: DohDraft) => DOH_PROVIDERS.find((p) => p.id === d.provider)?.url ?? d.customUrl.trim();
 
-/** Domains the proxy answers itself so browsers keep using the router's DNS (force_dns). */
-const CANARIES = ['/mask.icloud.com/', '/mask-h2.icloud.com/', '/use-application-dns.net/'];
-
-/**
- * Ops that return dnsmasq's section to its state before the proxy: the
- * user's servers (current and backed up) without the proxy's own entries,
- * noresolv as backed up, and none of the proxy's bookkeeping options.
- */
-export function dohDhcpCleanOps(dhcp: UciConfig, cfg: UciConfig): UciOp[] {
-  const s = dnsmasqSection(dhcp);
-  if (!s) return [];
-  const doh = list(s.doh_server);
-  const ports = new Set([
-    PORT,
-    '5054',
-    ...sectionsOfType(cfg, 'https-dns-proxy').map((x) => str(x.listen_port)),
-    ...doh.map((v) => v.split('#')[1]),
-  ]);
-  const own = (v: string) => {
-    const m = /^(?:127\.0\.0\.1|::1)#(\d+)$/.exec(v);
-    return doh.includes(v) || CANARIES.includes(v) || (!!m && ports.has(m[1]));
-  };
-  const servers = [...new Set([...list(s.server), ...list(s.doh_backup_server)])].filter((v) => v && !own(v));
-  const nr = str(s.doh_backup_noresolv);
-  return diffSection('dhcp', s['.name'], s, {
-    server: servers,
-    noresolv: nr === undefined ? str(s.noresolv) : nr === '-1' ? '' : nr,
-    doh_server: [],
-    doh_backup_server: [],
-    doh_backup_noresolv: '',
-  });
-}
-
 /**
  * Config ops for a draft. Switching off only cleans up dnsmasq's section (the
  * stop follows the apply). Switching on or choosing a provider writes the
@@ -156,19 +135,18 @@ export function dohDhcpCleanOps(dhcp: UciConfig, cfg: UciConfig): UciOp[] {
 export function dohOps(d: DohDraft, before: Doh, cfg: UciConfig, dhcp: UciConfig, filtered = false): UciOp[] {
   if (!d.enabled) return before.active ? dohDhcpCleanOps(dhcp, cfg) : [];
   const ops: UciOp[] = [];
-  // A network with Content Filtering: forcing DNS to the router would answer its
-  // lookups without the filter (model/contentFilter.ts), so it is turned off then.
-  const off: UciOp[] =
-    filtered && cfg.config && str(cfg.config.force_dns) !== '0'
-      ? [{ op: 'set', config: 'https-dns-proxy', section: 'config', values: { force_dns: '0', netui_force_dns: '1' } }]
-      : [];
+  // Force DNS as chosen. A network with Content Filtering keeps it off: forcing
+  // DNS to the router would answer its lookups without the filter (model/contentFilter.ts).
+  const force = packageForceOps('https-dns-proxy', cfg.config, d.force, filtered);
   if (urlOf(d) !== urlOf(dohDraft(before))) {
     for (const s of sectionsOfType(cfg, 'https-dns-proxy')) ops.push({ op: 'delete', config: 'https-dns-proxy', section: s['.name'] });
     const p = DOH_PROVIDERS.find((x) => x.id === d.provider);
     const values: Record<string, UciValue> = { resolver_url: urlOf(d), bootstrap_dns: p?.bootstrap ?? CUSTOM_BOOTSTRAP, listen_port: PORT };
     ops.push({ op: 'add', config: 'https-dns-proxy', type: 'https-dns-proxy', values });
   }
-  return ops.length || !before.active ? [...ops, ...off, ...dohDhcpCleanOps(dhcp, cfg)] : off;
+  // Any change to its config makes procd restart a running proxy, which backs
+  // up dnsmasq's servers again: put them back as before the proxy first.
+  return ops.length || force.length || !before.active ? [...ops, ...force, ...dohDhcpCleanOps(dhcp, cfg)] : [];
 }
 
 /** Whether the service must be started (true) or stopped (false) after the apply. */

@@ -87,6 +87,7 @@
 				"netui.agent": [
 					"release",
 					"set_key",
+					"ssh_key",
 					"restore"
 				],
 				"netui.firmware": [

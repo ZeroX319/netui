@@ -228,6 +228,41 @@ describe('content filtering', () => {
     expect(normalizeFilters(['iot'], running, r.current('firewall')!, undefined, { doh })[0]!.bypass).toEqual(['DNS over HTTPS']);
   });
 
+  it('puts dnsmasq back as before the proxy when a filter changes DNS over HTTPS while it runs', () => {
+    const r = router();
+    const conf = (v: Record<string, string>) => ({ config: { '.name': 'config', '.type': 'main', '.anonymous': false, '.index': 0, ...v } }) as never;
+    const running = structuredClone(r.current('dhcp')!);
+    const dnsmasq = Object.values(running).find((s) => s['.type'] === 'dnsmasq')!;
+    Object.assign(dnsmasq, {
+      server: ['/mask.icloud.com/', '127.0.0.1#5053', '9.9.9.9'],
+      doh_server: ['127.0.0.1#5053'],
+      doh_backup_server: ['9.9.9.9'],
+      noresolv: '1',
+      doh_backup_noresolv: '-1',
+    });
+    const at = (dhcp: typeof running, forcers: object) => ({ ...ctx(r), dhcp, forcers });
+    const lan = (dhcp: typeof running, forcers: object) => normalizeFilters(['lan'], dhcp, r.current('firewall')!, undefined, forcers)[0]!;
+    const clean = (ops: ReturnType<typeof filterOps>) => ops.filter((o) => o.config === 'dhcp' && 'section' in o && o.section === dnsmasq['.name']);
+    // Filter on: force DNS off, and dnsmasq's section back to the user's servers in the same apply.
+    const forcing = { doh: conf({}) };
+    const on = filterOps(lan(running, forcing), 'family', at(running, forcing));
+    expect(on).toContainEqual({ op: 'set', config: 'https-dns-proxy', section: 'config', values: { force_dns: '0', netui_force_dns: '1' } });
+    expect(clean(on)).toEqual([
+      { op: 'set', config: 'dhcp', section: dnsmasq['.name'], values: { server: ['9.9.9.9'] } },
+      { op: 'unset', config: 'dhcp', section: dnsmasq['.name'], options: ['noresolv', 'doh_server', 'doh_backup_server', 'doh_backup_noresolv'] },
+    ]);
+    // The last filter off: force DNS back on, the same cleanup.
+    stageOn(r, on.filter((o) => o.config === 'firewall'));
+    const marked = { doh: conf({ force_dns: '0', netui_force_dns: '1' }) };
+    const off = filterOps(lan(running, marked), 'none', at(running, marked));
+    expect(off).toContainEqual({ op: 'set', config: 'https-dns-proxy', section: 'config', values: { force_dns: '1' } });
+    expect(clean(off)).toHaveLength(2);
+    // Not running, or the proxy's config untouched: dnsmasq's section is left alone.
+    expect(clean(filterOps(lan(r.current('dhcp')!, marked), 'none', at(r.current('dhcp')!, marked)))).toEqual([]);
+    const theirs = { doh: conf({ force_dns: '0' }) };
+    expect(clean(filterOps(lan(running, theirs), 'none', at(running, theirs)))).toEqual([]);
+  });
+
   it('says when lookups leave through a VPN tunnel, unless the filter servers skip it', () => {
     const r = router();
     r.handle('uci', 'add', { config: 'firewall', type: 'zone', name: 'vpn_zone', values: { name: 'vpnclient', network: ['vpnclient'], input: 'REJECT', forward: 'REJECT', masq: '1' } });

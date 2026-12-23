@@ -9,9 +9,8 @@
 // peers have never handshaked. Tests put a connected peer in with
 // `router.overrides`, see SYNTHETIC_WG_INSTANCES.
 
-import type { FakeReadHandler } from '../fakeRouter';
+import { ubusError, UbusStatus, type FakeReadHandler } from '../fakeRouter';
 import type { UciSection, WgInstances, WgKeyPair, WgPsk } from '../../src/api/types';
-import { UbusError, UbusStatus } from '../../src/api/ubus';
 import { packageInstalled } from './packages';
 import keyPairRecording from '../fixtures/ubus/dl-wrx36/plain/luci.wireguard.generateKeyPair.json';
 import pskRecording from '../fixtures/ubus/dl-wrx36/plain/luci.wireguard.generatePsk.json';
@@ -113,7 +112,7 @@ export const handle: FakeReadHandler = (object, method, _args, router) => {
     const net = router.configs.network ?? {};
     const hasInterface = Object.values(net).some((s) => s['.type'] === 'interface' && s.proto === 'amneziawg');
     if (!hasInterface && packageInstalled(router, '', 'amneziawg') !== true)
-      throw new UbusError(UbusStatus.NOT_FOUND, object, method);
+      throw ubusError(UbusStatus.NOT_FOUND, object, method);
     return instances(router, 'amneziawg');
   }
   if (object !== 'luci.wireguard') return undefined;

@@ -168,6 +168,21 @@ describe('DNS over HTTPS', () => {
     expect(router.writes().some((w) => w.args.config === 'https-dns-proxy')).toBe(false);
   });
 
+  it('leaves devices their own DNS when asked to, while it keeps running (issue #25)', async () => {
+    resetRouter({ 'https-dns-proxy': structuredClone(dohCfg.values), dhcp: structuredClone(dohDhcp.values) });
+    const c = await card();
+    await within(c).findByText('Active');
+    const sw = within(c).getByRole('switch', { name: "Send devices' DNS to the router" }) as HTMLInputElement;
+    expect(sw.checked).toBe(true);
+    fireEvent.click(sw);
+    fireEvent.click(within(c).getByRole('button', { name: 'Apply Changes' }));
+    await applyReviewed();
+    expect(router.configs['https-dns-proxy']!.config!.force_dns).toBe('0');
+    // dnsmasq's section goes back as before the proxy, which restarts by itself: no stop or start from netui.
+    expect(ofType('dhcp', 'dnsmasq')[0]!.doh_server).toBeUndefined();
+    expect(execs()).toEqual([]);
+  });
+
   it('switches on without an apply when there is nothing to write', async () => {
     resetRouter({ 'https-dns-proxy': structuredClone(dohCfg.values), dhcp: structuredClone(plainWrxDhcp.values) });
     const c = await card();
