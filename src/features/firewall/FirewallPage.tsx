@@ -4,7 +4,7 @@ import { useParams } from 'wouter-preact';
 import type { UciConfig } from '../../api/types';
 import { useUci } from '../../api/queries';
 import { useApply } from '../../api/useApply';
-import { displayName } from '../../model/clients';
+import { displayName, frameMac } from '../../model/clients';
 import {
   newPortForward,
   normalizePortForwards,
@@ -384,7 +384,7 @@ export function FirewallPage() {
           ) : (
             <ul class="divide-y divide-line">
               {blocked.map((c) => {
-                const ops = c.block ? unblockOps(c.mac, c.block, fw) : null;
+                const ops = c.block ? unblockOps(frameMac(c), c.block, fw) : null;
                 return (
                   <li key={c.mac} class="flex h-12 items-center gap-3 px-4">
                     <IconBlock size={16} class="text-bad" />

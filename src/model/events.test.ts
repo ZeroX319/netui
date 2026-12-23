@@ -347,3 +347,11 @@ describe('notifications', () => {
     expect(unreadEvents(notable, events, { id: 1050, time: 1 })).toEqual(notable);
   });
 });
+
+describe('a repeater heard under its WiFi MAC (issue #29)', () => {
+  it('names the repeater row, keyed by its lease, for a WiFi event under its WiFi MAC', () => {
+    const repeater = { mac: '00:00:5e:00:53:62', linkMac: '06:00:5e:00:53:62', name: 'extender', randomMac: false, repeater: true };
+    const [e] = parseEvents([entry(1, 'hostapd: phy0-ap0: AP-STA-CONNECTED 06:00:5e:00:53:62 auth_alg=open')], { clients: [repeater] });
+    expect(e!.parts).toContainEqual({ mac: '00:00:5e:00:53:62', label: 'extender' });
+  });
+});

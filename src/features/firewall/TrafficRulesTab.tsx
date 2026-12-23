@@ -3,7 +3,7 @@ import { Link } from 'wouter-preact';
 import type { UciConfig, UciSection } from '../../api/types';
 import { list, str } from '../../api/uci';
 import { useApply } from '../../api/useApply';
-import { displayName, type Client } from '../../model/clients';
+import { displayName, frameMac, type Client } from '../../model/clients';
 import { networkLabel, type Subnet } from '../../model/network';
 import { zoneList } from '../../model/policy';
 import {
@@ -70,7 +70,7 @@ function sourceLabel(d: D, clients: Client[]): string {
   if (d.source === 'ip') return d.srcIp;
   return d.macs
     .map((m) => {
-      const c = clients.find((x) => x.mac === m);
+      const c = clients.find((x) => frameMac(x) === m);
       return c ? displayName(c) : m;
     })
     .join(', ');
@@ -108,7 +108,7 @@ function TrafficRuleForm({ rule, ctx, onClose }: { rule?: TrafficRule; ctx: Ctx;
   const nets: Opts = ctx.subnets.map((s) => [s.network, networkLabel(s.network)]);
   const pickable = [
     ...ctx.clients,
-    ...d.macs.filter((m) => !ctx.clients.some((c) => c.mac === m)).map((mac) => ({ mac, randomMac: false })),
+    ...d.macs.filter((m) => !ctx.clients.some((c) => frameMac(c) === m)).map((mac) => ({ mac, randomMac: false })),
   ];
   const submit = () => {
     setTouched(true);
@@ -187,17 +187,21 @@ function TrafficRuleForm({ rule, ctx, onClose }: { rule?: TrafficRule; ctx: Ctx;
             <fieldset class="py-2.5">
               <legend class="pb-1.5 text-muted">Devices (matched by MAC address)</legend>
               <div class="max-h-52 divide-y divide-line overflow-y-auto rounded-md border border-line">
-                {pickable.map((c) => (
-                  <label key={c.mac} class="flex h-9 cursor-pointer items-center gap-2 px-3 hover:bg-hover">
-                    <input
-                      type="checkbox"
-                      checked={d.macs.includes(c.mac)}
-                      onChange={(e) => update({ macs: e.currentTarget.checked ? [...d.macs, c.mac] : d.macs.filter((m) => m !== c.mac) })}
-                    />
-                    <span class="min-w-0 flex-1 truncate">{displayName(c)}</span>
-                    <span class="font-mono text-[11px] text-muted">{c.mac}</span>
-                  </label>
-                ))}
+                {pickable.map((c) => {
+                  // The MAC the router hears (a repeater's WiFi address).
+                  const mac = frameMac(c);
+                  return (
+                    <label key={c.mac} class="flex h-9 cursor-pointer items-center gap-2 px-3 hover:bg-hover">
+                      <input
+                        type="checkbox"
+                        checked={d.macs.includes(mac)}
+                        onChange={(e) => update({ macs: e.currentTarget.checked ? [...d.macs, mac] : d.macs.filter((m) => m !== mac) })}
+                      />
+                      <span class="min-w-0 flex-1 truncate">{displayName(c)}</span>
+                      <span class="font-mono text-[11px] text-muted">{mac}</span>
+                    </label>
+                  );
+                })}
               </div>
               {err('macs')}
             </fieldset>

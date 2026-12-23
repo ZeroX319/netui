@@ -15,6 +15,7 @@ import {
   clientSettings,
   clientSettingsOps,
   displayName,
+  frameMac,
   isOffline,
   matchesFilter,
   validateClientSettings,
@@ -60,6 +61,7 @@ import {
 import { ConnectionsTable } from './ConnectionsTable';
 
 const DeviceWan = lazy(() => import('./DeviceWan').then((m) => ({ default: m.DeviceWan })));
+const RepeaterNote = lazy(() => import('./RepeaterNote').then((m) => ({ default: m.RepeaterNote })));
 const AccessTab = lazy(() => import('./AccessTab').then((m) => ({ default: m.AccessTab })));
 
 const path = (c: Client) => `/clients/${c.mac}`;
@@ -71,6 +73,7 @@ const path = (c: Client) => `/clients/${c.mac}`;
  */
 function wiredText(c: Client): string {
   const w = c.wired;
+  if (c.via) return `Through ${c.via.name}`;
   if (!w) return isOffline(c) ? 'Offline' : 'Connected';
   if (w.mesh) return 'Through the mesh';
   // A VLAN device ("eth0.1", a switch chip's CPU port) says nothing about the socket.
@@ -150,6 +153,7 @@ function ClientRow({ c, selected, onSelect }: { c: Client; selected: boolean; on
         <span class="flex items-center gap-2.5">
           <ClientIcon c={c} />
           <span class={`max-w-[220px] truncate font-medium ${isOffline(c) ? 'text-muted' : ''}`}>{displayName(c)}</span>
+          {c.repeater && <Pill>Repeater</Pill>}
           {c.reservation?.ip && <Pill>Fixed IP</Pill>}
           {c.limit && <Pill>Limited</Pill>}
         </span>
@@ -203,7 +207,7 @@ function Reconnect({ c }: { c: Client }) {
   const run = async () => {
     setState({ busy: true });
     try {
-      await reconnectClient(w.ifname, c.mac, w.ap?.mac);
+      await reconnectClient(w.ifname, frameMac(c), w.ap?.mac);
       setState({ done: true });
       setConfirming(false);
     } catch (e) {
@@ -291,7 +295,7 @@ function usePeriodUsage(mac: string): string | undefined {
 
 function Overview({ c }: { c: Client }) {
   const w = c.wireless;
-  const period = usePeriodUsage(c.mac);
+  const period = usePeriodUsage(frameMac(c));
   const e = experienceOf(c);
   const vendor = vendorLabel(c.mac);
   return (
@@ -375,6 +379,11 @@ function Overview({ c }: { c: Client }) {
           address.
         </p>
       )}
+      {(c.repeater || c.via) && (
+        <Suspense fallback={null}>
+          <RepeaterNote c={c} />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -387,7 +396,7 @@ function Settings({ c, subnets, dhcp, fw }: { c: Client; subnets: Subnet[]; dhcp
   const error = validateClientSettings(draft, c, subnets, dhcp);
   const name = displayName(c);
   const block = c.block;
-  const unblock = block && fw ? unblockOps(c.mac, block, fw) : null;
+  const unblock = block && fw ? unblockOps(frameMac(c), block, fw) : null;
 
   return (
     <div class="px-5">
@@ -478,7 +487,7 @@ function Settings({ c, subnets, dhcp, fw }: { c: Client; subnets: Subnet[]; dhcp
             <Button
               variant="danger"
               disabled={apply.busy}
-              onClick={() => apply.start(blockOps(c.mac, name, block), { returnTo: path(c) })}
+              onClick={() => apply.start(blockOps(frameMac(c), name, block), { returnTo: path(c) })}
             >
               <IconBlock size={14} /> Block
             </Button>
@@ -572,7 +581,8 @@ export function ClientsPage() {
     )
     .sort((a, b) => Number(isOffline(a)) - Number(isOffline(b)));
   const count = (f: ClientFilter) => clients.filter((c) => matchesFilter(c, f)).length;
-  const current = selected ? clients.find((c) => c.mac === selected) : undefined;
+  // A repeater's WiFi address (usage history, older links) opens its row.
+  const current = selected ? clients.find((c) => c.mac === selected || c.linkMac === selected) : undefined;
   const online = clients.length - count('offline');
 
   return (
@@ -653,8 +663,8 @@ export function ClientsPage() {
       </Card>
       <p class="mt-3 flex items-center gap-1.5 text-xs text-muted">
         <Dot tone="neutral" /> Connected means on WiFi now or heard from on a port in the last 5 minutes; devices behind
-        another switch or access point show the port it is on. Usage counts from when this page was first opened, from the
-        router's connection table.
+        another switch or access point show the port it is on, behind a repeater the repeater. Usage counts from when this page
+        was first opened, from the router's connection table.
       </p>
       {current && (
         <ClientDrawer c={current} clients={clients} subnets={subnets} dhcp={dhcp.data} fw={firewall.data} onClose={() => navigate('/clients')} />

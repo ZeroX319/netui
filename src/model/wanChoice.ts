@@ -16,7 +16,7 @@
 
 import type { UciConfig } from '../api/types';
 import { diffSection, list, sectionsOfType, str, type UciOp } from '../api/uci';
-import type { Client } from './clients';
+import { frameMac, type Client } from './clients';
 import { isDeviceRule, isTailnetRule, keepRulesFirst, ruleName, v6RuleName, WAN_CHOICES, type DeviceWan, type WanChoice } from './wanRules';
 
 export * from './wanRules';
@@ -68,7 +68,7 @@ function ruleValues(choice: Exclude<WanChoice, 'auto'>, ip: string) {
 export function wanChoiceOps(choice: WanChoice, c: Client, mwan3: UciConfig, dhcp: UciConfig, fw?: UciConfig): UciOp[] {
   const name = ruleName(c.mac);
   const rule = mwan3[name];
-  if (choice === 'auto') return [...(rule ? [{ op: 'delete' as const, config: 'mwan3' as const, section: name }] : []), ...v6Ops(choice, c.mac, fw)];
+  if (choice === 'auto') return [...(rule ? [{ op: 'delete' as const, config: 'mwan3' as const, section: name }] : []), ...v6Ops(choice, frameMac(c), fw)];
   const ip = wanAddress(c)!;
   const ops: UciOp[] = [];
 
@@ -81,7 +81,7 @@ export function wanChoiceOps(choice: WanChoice, c: Client, mwan3: UciConfig, dhc
   else ops.push({ op: 'add', config: 'mwan3', type: 'rule', name, values: ruleValues(choice, ip) });
   // Tailscale's bypass rules count as ours, so they stay in front.
   ops.push(...keepRulesFirst(mwan3, (n) => isDeviceRule(n) || isTailnetRule(n), !rule));
-  ops.push(...v6Ops(choice, c.mac, fw));
+  ops.push(...v6Ops(choice, frameMac(c), fw));
   return ops;
 }
 

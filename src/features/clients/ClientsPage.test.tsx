@@ -5,6 +5,7 @@ import { renderApp } from '../../../test/renderApp';
 import { applyReviewed, review } from '../../../test/applyFlow';
 import { wireless } from '../../../test/wireless';
 import { recorded, seedDevices } from '../../../test/fakeReads/devices';
+import { REPEATER, REPEATER_WIFI, TABLET, repeaterOverride } from '../../../test/repeater';
 import type { AssocStation } from '../../api/types';
 import { UbusError, UbusStatus } from '../../api/ubus';
 
@@ -306,5 +307,54 @@ describe('devices behind an adopted access point', () => {
     gatewayHears();
     renderApp('#/clients');
     await waitFor(() => expect(screen.getByText(DEVICE).closest('tr')!.textContent).toMatch(/Offline/));
+  });
+});
+
+describe('a repeater that puts the devices behind it under its own MAC (issue #29)', () => {
+  function withRepeater() {
+    resetRouter({ wireless: wireless() });
+    router.overrides.push(repeaterOverride);
+  }
+
+  const rowOf = (text: string) => screen.getAllByRole('row').find((r) => r.textContent!.includes(text))!;
+
+  it('lists the repeater once, under its lease, and the device behind it as connected through it', async () => {
+    withRepeater();
+    renderApp('#/clients');
+    await vi.waitFor(() => expect(rowOf('tablet').textContent).toMatch(/Through extender/));
+    const ext = rowOf('extender');
+    expect(ext.textContent).toMatch(/Repeater/);
+    expect(ext.textContent).toMatch(/10\.231\.1\.162/);
+    expect(ext.textContent).toMatch(/phy0-ap0|Ch /);
+    // Its WiFi MAC has no row of its own, and nothing else is named after the tablet.
+    expect(screen.getAllByRole('row').some((r) => r.textContent!.includes(REPEATER_WIFI))).toBe(false);
+    expect(screen.getAllByText('tablet')).toHaveLength(1);
+  });
+
+  it('says on the device behind it that rules cannot single it out', async () => {
+    withRepeater();
+    renderApp(`#/clients/${TABLET}`);
+    const drawer = await screen.findByRole('complementary');
+    await vi.waitFor(() => expect(drawer.textContent).toMatch(/hears this device only through extender/));
+    expect(drawer.textContent).toMatch(/Connected/);
+  });
+
+  it('reconnects and blocks the repeater by the MAC it is heard under', async () => {
+    withRepeater();
+    renderApp(`#/clients/${REPEATER}`);
+    const drawer = await screen.findByRole('complementary');
+    await vi.waitFor(() => expect(drawer.textContent).toMatch(/under its WiFi address 06:00:5e:00:53:62, so blocking, limiting or pausing it applies to all of them/));
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Reconnect' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: /Reconnect extender/ })).getByRole('button', { name: 'Reconnect' }));
+    await vi.waitFor(() => expect(router.calls.find((c) => c.method === 'del_client')?.args).toMatchObject({ addr: REPEATER_WIFI }));
+
+    fireEvent.click(within(drawer).getByRole('tab', { name: 'Settings' }));
+    fireEvent.click(await within(drawer).findByRole('button', { name: /Block/ }));
+    await applyReviewed();
+    const rule = Object.values(router.configs.firewall!).find(
+      (s) => s['.type'] === 'rule' && String(s.src_mac).toLowerCase() === REPEATER_WIFI,
+    );
+    expect(rule).toMatchObject({ target: 'REJECT' });
   });
 });

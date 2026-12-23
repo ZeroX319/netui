@@ -57,7 +57,17 @@ export interface DemoClient {
   /** Host part on its network; the network's /24 gives the rest. */
   host: number;
   net: 'lan' | 'iot';
-  link: { wired: string } | { band: Band; signal: number; ap?: boolean };
+  /**
+   * `behind`: the MAC of a repeater it reaches the router through; the
+   * router never hears its own MAC (see wifiMac).
+   */
+  link: { wired: string } | { band: Band; signal: number; ap?: boolean } | { behind: string };
+  /**
+   * A repeater that puts the devices behind it under its own WiFi MAC: it
+   * associates, and is heard, only under this one, while it and the devices
+   * behind it lease under their own MACs.
+   */
+  wifiMac?: string;
   /** Typical download and upload, bit/s. */
   down: number;
   up: number;
@@ -79,6 +89,9 @@ export const CLIENTS: DemoClient[] = [
   { mac: '5e:22:91:af:03:7c', name: 'alex-laptop', host: 122, net: 'lan', link: { band: '5g', signal: -61, ap: true }, down: 8 * M, up: 2 * M, apps: ['HTTPS', 'QUIC', 'SSH'] },
   { mac: '7a:10:4e:8b:c2:55', name: 'tablet', host: 123, net: 'lan', link: { band: '5g', signal: -66 }, down: 4 * M, up: 0.3 * M, apps: ['HTTPS', 'QUIC'], cycle: 420 },
   { mac: '9e:3b:57:01:da:40', name: 'office-phone', host: 124, net: 'lan', link: { band: '5g', signal: -55, ap: true }, down: 1.2 * M, up: 0.4 * M, apps: ['HTTPS'] },
+  { mac: '00:00:5e:00:53:51', name: 'hallway-extender', host: 140, net: 'lan', link: { band: '5g', signal: -67 }, wifiMac: '06:00:5e:00:53:51', down: 20 * K, up: 10 * K, apps: ['HTTPS'] },
+  { mac: '00:00:5e:00:53:52', name: 'garden-camera', host: 141, net: 'lan', link: { behind: '00:00:5e:00:53:51' }, down: 30 * K, up: 1.2 * M, apps: ['HTTPS', 'RTP'] },
+  { mac: '02:00:5e:00:53:53', name: 'workshop-laptop', host: 142, net: 'lan', link: { behind: '00:00:5e:00:53:51' }, down: 5 * M, up: 0.8 * M, apps: ['HTTPS', 'QUIC'], cycle: 480 },
   { mac: '3c:2a:f4:00:53:31', name: 'printer', host: 130, net: 'lan', link: { band: '2g', signal: -63 }, down: 2 * K, up: 1 * K, apps: ['HTTPS'] },
   { mac: '44:61:32:00:53:41', name: 'thermostat', host: 101, net: 'iot', link: { band: '2g', signal: -60 }, down: 6 * K, up: 4 * K, apps: ['HTTPS', 'NTP'] },
   { mac: '64:9a:63:00:53:42', name: 'doorbell-camera', host: 102, net: 'iot', link: { band: '2g', signal: -67 }, down: 40 * K, up: 1.8 * M, apps: ['HTTPS', 'RTP'] },

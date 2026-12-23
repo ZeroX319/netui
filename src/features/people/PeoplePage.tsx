@@ -4,7 +4,7 @@ import { useApply } from '../../api/useApply';
 import { sectionsOfType } from '../../api/uci';
 import { readOffload } from '../../model/offload';
 import type { UciConfig } from '../../api/types';
-import { displayName, isOffline, type Client } from '../../model/clients';
+import { displayName, frameMac, isOffline, type Client } from '../../model/clients';
 import { useClients } from '../../model/hooks';
 import { useUci } from '../../api/queries';
 import {
@@ -121,7 +121,7 @@ function PersonCard({
   onEdit: () => void;
 }) {
   const apply = useApply();
-  const devices = p.macs.map((mac) => clients.find((c) => c.mac === mac) ?? ({ mac, randomMac: false } as Client));
+  const devices = p.macs.map((mac) => clients.find((c) => frameMac(c) === mac) ?? ({ mac, randomMac: false } as Client));
   const online = devices.filter((c) => !isOffline(c)).length;
   const paused = pauseState(p, now.getTime() / 1000).paused;
   return (
@@ -205,7 +205,7 @@ function PersonForm({
   // Chosen devices first, then online ones, then the rest; plus chosen devices the router no longer lists.
   const listed = [
     ...clients,
-    ...d.macs.filter((m) => !clients.some((c) => c.mac === m)).map((mac) => ({ mac, randomMac: false }) as Client),
+    ...d.macs.filter((m) => !clients.some((c) => frameMac(c) === m)).map((mac) => ({ mac, randomMac: false }) as Client),
   ];
   const q = query.trim().toLowerCase();
   const shown = listed
@@ -274,13 +274,14 @@ function PersonForm({
           <div class="max-h-72 divide-y divide-line overflow-y-auto rounded-md border border-line">
             {shown.length === 0 && <p class="px-3 py-4 text-center text-muted">No device matches.</p>}
             {shown.map((c) => {
-              const other = owner(c.mac);
+              const mac = frameMac(c);
+              const other = owner(mac);
               return (
                 <label key={c.mac} class="flex h-10 cursor-pointer items-center gap-2.5 px-3 hover:bg-hover">
                   <input
                     type="checkbox"
-                    checked={d.macs.includes(c.mac)}
-                    onChange={(e) => update({ macs: e.currentTarget.checked ? [...d.macs, c.mac] : d.macs.filter((m) => m !== c.mac) })}
+                    checked={d.macs.includes(mac)}
+                    onChange={(e) => update({ macs: e.currentTarget.checked ? [...d.macs, mac] : d.macs.filter((m) => m !== mac) })}
                   />
                   <Dot tone={isOffline(c) ? 'neutral' : 'ok'} />
                   <span class="min-w-0 flex-1 truncate">{displayName(c)}</span>

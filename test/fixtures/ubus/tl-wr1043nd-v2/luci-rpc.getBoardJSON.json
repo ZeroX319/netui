@@ -1,0 +1,96 @@
+{
+	"model": {
+		"id": "tplink,tl-wr1043nd-v2",
+		"name": "TP-Link TL-WR1043ND v2"
+	},
+	"switch": {
+		"switch0": {
+			"enable": true,
+			"reset": true,
+			"ports": [
+				{
+					"num": 0,
+					"device": "eth1",
+					"need_tag": false,
+					"want_untag": false
+				},
+				{
+					"num": 1,
+					"role": "lan",
+					"index": 4
+				},
+				{
+					"num": 2,
+					"role": "lan",
+					"index": 3
+				},
+				{
+					"num": 3,
+					"role": "lan",
+					"index": 2
+				},
+				{
+					"num": 4,
+					"role": "lan",
+					"index": 1
+				},
+				{
+					"num": 5,
+					"role": "wan"
+				},
+				{
+					"num": 6,
+					"device": "eth0",
+					"need_tag": false,
+					"want_untag": false
+				}
+			],
+			"roles": [
+				{
+					"role": "lan",
+					"ports": "1 2 3 4 0t",
+					"device": "eth1.1"
+				},
+				{
+					"role": "wan",
+					"ports": "5 6t",
+					"device": "eth0.2"
+				}
+			]
+		}
+	},
+	"network": {
+		"lan": {
+			"device": "eth1.1",
+			"protocol": "static"
+		},
+		"wan": {
+			"device": "eth0.2",
+			"protocol": "dhcp"
+		}
+	},
+	"wlan": {
+		"phy0": {
+			"path": "platform/ahb/18100000.wmac",
+			"info": {
+				"antenna_rx": 7,
+				"antenna_tx": 7,
+				"bands": {
+					"2G": {
+						"ht": true,
+						"max_width": 40,
+						"modes": [
+							"NOHT",
+							"HT20",
+							"HT40"
+						],
+						"default_channel": 1
+					}
+				},
+				"radios": [
+					
+				]
+			}
+		}
+	}
+}

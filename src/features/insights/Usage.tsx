@@ -4,7 +4,7 @@ import { useApply } from '../../api/useApply';
 import { usePeriods, useUsage } from '../../api/usage';
 import type { UciConfig } from '../../api/types';
 import type { UciOp } from '../../api/uci';
-import { displayName } from '../../model/clients';
+import { displayName, frameMac } from '../../model/clients';
 import { useClients } from '../../model/hooks';
 import { mergeHosts, normalizeUsage, periodLabel } from '../../model/usage';
 import { formatBytes } from '../../lib/format';
@@ -66,7 +66,8 @@ export function UsageInsights() {
     );
   }
   const own = new Set(Object.values(devices.data ?? {}).flatMap((d) => (d.macaddr ? [d.macaddr.toLowerCase()] : [])));
-  const byMac = new Map(clients.map((c) => [c.mac.toLowerCase(), c]));
+  // Counted by the MAC on the wire: a repeater's under its WiFi address.
+  const byMac = new Map(clients.flatMap((c) => [[c.mac.toLowerCase(), c], [frameMac(c).toLowerCase(), c]] as const));
   const apName = new Map((aps.data ?? []).map((d) => [d.mac.toLowerCase(), d.name]));
   const hosts = data ? mergeHosts(data.hosts, own, ROUTER) : [];
   const dir = String(nlbwSection(config.data)?.database_directory ?? RAM_DIR);

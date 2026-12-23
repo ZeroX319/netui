@@ -20,12 +20,13 @@ import { clientRate, useClientDetails, useSwitch, type ClientRate } from '../../
 import { BRIDGE_FRESH_S, displayName } from '../../model/clients';
 import { readMultiWan, WAN2_STATE } from '../../model/multiwan';
 import { findUplink, lanUplink, networkLabel, normalizeSystem, wanNetworks } from '../../model/network';
-import { buildTopology, clientsOfAp, type TopoClient, type TopoPort, type TopoRadio } from '../../model/topology';
+import { onSwitchPorts } from '../../model/switchChip';
+import { buildTopology, clientsOfAp, deviceCount, type TopoClient, type TopoPort, type TopoRadio } from '../../model/topology';
 import { interfaceUplink, topoVpn, topoWan2 } from '../../model/topologyUplinks';
 import { assignedDevices } from '../../model/wanRules';
 import { normalizeMac } from '../../lib/mac';
 import { compactRate, formatDuration } from '../../lib/format';
-import { IconAccessPoint, IconEthernet, IconGlobe, IconRouter, IconVpn, IconWifi, SignalBars } from '../../components/icons';
+import { IconAccessPoint, IconClients, IconEthernet, IconGlobe, IconRouter, IconVpn, IconWifi, SignalBars } from '../../components/icons';
 import { PortSocket, RateText, speedText, usePortRate } from '../../components/PortTile';
 import { Dot, LoadError, Page, Pill, Spinner, cx } from '../../components/ui';
 
@@ -103,16 +104,25 @@ function ChipRate({ r }: { r: ClientRate | undefined }) {
   );
 }
 
-function ClientChip({ c, hidePort, hideRate }: { c: TopoClient; hidePort?: boolean; hideRate?: boolean }) {
+function ClientChip({ c, hidePort, hideRate, behind }: { c: TopoClient; hidePort?: boolean; hideRate?: boolean; behind?: string }) {
   const r = useContext(Rates)(c.mac);
   return (
     <Link
       href={`/clients/${c.mac}`}
-      title={[c.name, c.ip, c.port && (c.port === 'mesh' ? 'through the mesh' : `port ${c.port}`), c.ssid].filter(Boolean).join(' · ')}
+      title={[c.name, c.ip, c.port && (c.port === 'mesh' ? 'through the mesh' : `port ${c.port}`), c.ssid, behind && `through ${behind}`]
+        .filter(Boolean)
+        .join(' · ')}
       class="flex w-60 max-w-full flex-col gap-0.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 shadow-card transition-colors hover:border-accent hover:text-accent md:w-full"
     >
       <span class="flex items-center gap-1.5">
-        {c.signal != null ? <SignalBars dbm={c.signal} /> : <IconEthernet size={13} class="shrink-0 text-muted" />}
+        {c.signal != null ? (
+          <SignalBars dbm={c.signal} />
+        ) : behind ? (
+          // Its WiFi or a cable on the repeater: the router cannot tell.
+          <IconClients size={13} class="shrink-0 text-muted" />
+        ) : (
+          <IconEthernet size={13} class="shrink-0 text-muted" />
+        )}
         <span class="min-w-0 flex-1 truncate">{c.name}</span>
         {c.port && !hidePort && <span class="shrink-0 font-mono text-[11px] text-muted">{c.port}</span>}
       </span>
@@ -241,6 +251,16 @@ function Chips({
       {clients.map((c) => (
         <li key={c.mac}>
           <ClientChip c={c} hidePort={hidePort} hideRate={hideRate} />
+          {c.behind && (
+            // Behind a repeater: they reach the router through its link.
+            <ul aria-label={`Behind ${c.name}`} class="mt-1.5 ml-3 flex flex-col gap-1.5 border-l border-line pl-2">
+              {c.behind.map((b) => (
+                <li key={b.mac}>
+                  <ClientChip c={b} behind={c.name} />
+                </li>
+              ))}
+            </ul>
+          )}
         </li>
       ))}
     </ul>
@@ -326,7 +346,7 @@ function RadioLane({ r }: { r: TopoRadio }) {
       href="/settings/wifi"
       label={`${r.band} radio settings`}
       meta={r.enabled ? [r.channel && `Channel ${r.channel}`, r.width].filter(Boolean).join(' · ') : 'Disabled'}
-      count={plural(r.clients.length, 'device')}
+      count={plural(deviceCount(r.clients), 'device')}
       rate={<LaneRate clients={r.clients} />}
       extra={<Ssids ssids={r.ssids} empty="No WiFi network on this radio." />}
     >
@@ -358,7 +378,7 @@ function AccessPointLane({ d, clients }: { d: ManagedDevice; clients: TopoClient
       href={`/devices/${d.mac}`}
       label={`${d.name} details`}
       meta={d.online && uplink.kind !== 'unknown' ? uplinkLabel(uplink) : [d.model, d.ip].filter(Boolean).join(' · ')}
-      count={d.online ? plural(clients.length, 'device') : <span class="text-bad">Offline</span>}
+      count={d.online ? plural(deviceCount(clients), 'device') : <span class="text-bad">Offline</span>}
       rate={d.online && <LaneRate clients={clients} />}
       extra={d.online ? <Ssids ssids={ssids} empty="No WiFi broadcasting." /> : <p class="text-xs text-faint">Not reachable.</p>}
     >
@@ -503,7 +523,7 @@ export function TopologyPage() {
   const ifaces = useInterfaces();
   const board = useSystemBoard();
   const info = useSystemInfo();
-  const { sw, error: swError } = useSwitch();
+  const { sw, chip, error: swError } = useSwitch();
   const { clients, wifi } = useClientDetails();
   // Rates move with every reading (station, port and connection counters):
   // looked up fresh on each render, which every one of those polls causes.
@@ -585,12 +605,13 @@ export function TopologyPage() {
   const apOnPort = useMemo(() => {
     const byMac = new Map((aps.data ?? []).map((d) => [normalizeMac(d.mac), d]));
     const out = new Map<string, ManagedDevice[]>();
-    for (const h of bridge.data ?? []) {
+    // Behind an older switch chip, on the front port the chip learned it on.
+    for (const h of onSwitchPorts(bridge.data, sw, chip) ?? []) {
       const d = byMac.get(normalizeMac(h.mac));
       if (d && h.age <= BRIDGE_FRESH_S && !out.get(h.port)?.includes(d)) out.set(h.port, [...(out.get(h.port) ?? []), d]);
     }
     return out;
-  }, [aps.data, bridge.data]);
+  }, [aps.data, bridge.data, sw, chip]);
   const { internet, gateway } = topo;
   // A radio with nothing on it gets no column: a line on the gateway names it.
   const radios = topo.radios.filter((r) => !r.idle);
@@ -754,7 +775,7 @@ export function TopologyPage() {
                       tone="up"
                       live
                       title="Other Wireless"
-                      count={plural(topo.otherWireless.length, 'device')}
+                      count={plural(deviceCount(topo.otherWireless), 'device')}
                     >
                       <Chips clients={topo.otherWireless} />
                     </Lane>

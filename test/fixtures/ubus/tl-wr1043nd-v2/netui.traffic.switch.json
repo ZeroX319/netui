@@ -1,0 +1,101 @@
+{
+	"name": "switch0",
+	"ports": [
+		{
+			"num": 0,
+			"up": true,
+			"speed": 1000,
+			"duplex": "full"
+		},
+		{
+			"num": 1,
+			"up": false,
+			"speed": null,
+			"duplex": null
+		},
+		{
+			"num": 2,
+			"up": false,
+			"speed": null,
+			"duplex": null
+		},
+		{
+			"num": 3,
+			"up": false,
+			"speed": null,
+			"duplex": null
+		},
+		{
+			"num": 4,
+			"up": false,
+			"speed": null,
+			"duplex": null
+		},
+		{
+			"num": 5,
+			"up": true,
+			"speed": 1000,
+			"duplex": "full"
+		},
+		{
+			"num": 6,
+			"up": true,
+			"speed": 1000,
+			"duplex": "full"
+		}
+	],
+	"hosts": [
+		{
+			"mac": "02:00:5e:10:00:01",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:02",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:03",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:04",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:05",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:06",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:07",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:08",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:09",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:0a",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:0b",
+			"port": 5
+		},
+		{
+			"mac": "02:00:5e:10:00:0c",
+			"port": 5
+		},
+		{
+			"mac": "14:cc:20:fb:ce:7b",
+			"port": 6
+		}
+	]
+}

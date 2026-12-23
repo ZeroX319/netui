@@ -7,7 +7,7 @@
 'use strict';
 
 import { connect } from 'ubus';
-import { readfile, writefile, open, popen, lsdir, unlink, mkdir } from 'fs';
+import { readfile, writefile, open, popen, lsdir, unlink, mkdir, access } from 'fs';
 
 let failed = 0;
 function check(ok, name, detail) {
@@ -108,6 +108,54 @@ check((type(b.r?.hosts) == 'array' || type(b.r?.error) == 'string') && b.ms < 10
 for (let h in b.r?.hosts ?? [])
 	check(match(h.mac, /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/) && type(h.port) == 'string' && type(h.age) == 'int' && type(h.wifi) == 'bool',
 		`bridge entry ${h.mac} is complete`);
+// The IPv4 neighbor table with it (repeaters, issue #29): with rtnl, a list
+// of addresses at a MAC with whole seconds; never entries without a MAC.
+if (b.r?.hosts != null)
+	check(type(b.r.neigh) == 'array', 'netui.traffic bridge lists the neighbor table', `${length(b.r.neigh ?? [])} entries`);
+for (let n in b.r?.neigh ?? [])
+	check(match(n.mac, /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/) && match(n.ip, /^[0-9]+(\.[0-9]+){3}$/) && type(n.age) == 'int' && n.age >= 0,
+		`neighbor entry ${n.ip} is complete`);
+// An older switch chip's ports. A real one where the router has it; else
+// (the containers) a stand-in swconfig printing the TL-WDR4300's recorded
+// output with its board.json, both removed again.
+{
+	const SRC = ARGV[0] ?? '/src';
+	const fake = !access('/sbin/swconfig') && !access('/etc/board.json');
+	if (fake) {
+		// Since 25.12-SNAPSHOT /etc/board.json links to /tmp/sysinfo/board.json,
+		// which the router makes at boot; in a container the link dangles.
+		system('mkdir -p /tmp/sysinfo');
+		writefile('/etc/board.json', readfile(`${SRC}/test/fixtures/ubus/ap/tl-wdr4300/board.json`));
+		// Answers the two reads the plugin makes from the recorded `show`.
+		const SHOW = `${SRC}/test/fixtures/ubus/ap/tl-wdr4300/swconfig.switch0.show.txt`;
+		writefile('/sbin/swconfig', `#!/bin/sh
+case "$1 $2 $3 $4 $5 $6" in
+"dev switch0 get arl_table  ") echo 'address resolution table'; grep '^Port [0-9]*: MAC' ${SHOW} ;;
+"dev switch0 port "*" get link") grep "link: port:$4 " ${SHOW} | sed 's/^[[:space:]]*link: //' ;;
+*) exit 1 ;;
+esac
+`);
+		system('chmod +x /sbin/swconfig');
+	}
+	const sw = call('netui.traffic', 'switch');
+	const board = json(readfile('/etc/board.json') ?? '{}');
+	if (!board.switch)
+		check(sw.r?.name === null, 'netui.traffic switch: none without a switch chip', sprintf('%J', sw.r));
+	else
+		check(sw.r?.name == keys(board.switch)[0] && type(sw.r.ports) == 'array' && length(sw.r.ports) > 0 && sw.ms < 1000,
+			'netui.traffic switch names the chip and its ports', `${sw.ms} ms, ${length(sw.r?.ports ?? [])} ports`);
+	if (fake) {
+		const p1 = filter(sw.r?.ports ?? [], (p) => p.num == 1)[0];
+		// One read for each port board.json names (six; the chip's seventh is unused).
+		check(length(sw.r?.ports ?? []) == 6 && p1?.up === true && p1?.speed == 10 && p1?.duplex == 'full',
+			'netui.traffic switch reads link, speed and duplex', sprintf('%J', p1));
+		const h = filter(sw.r?.hosts ?? [], (x) => x.mac == '90:82:c3:24:60:56');
+		check(length(sw.r?.hosts ?? []) == 12 && length(h) == 2 && h[1].port == 2,
+			'netui.traffic switch reads the address table', `${length(sw.r?.hosts ?? [])} entries`);
+		unlink('/sbin/swconfig');
+		unlink('/etc/board.json');
+	}
+}
 // The access point's copy (same module) answers the same way.
 let ab = call('netui.agent', 'bridge');
 check((type(ab.r?.hosts) == 'array' || type(ab.r?.error) == 'string') && ab.ms < 1000, 'netui.agent bridge answers', `${ab.ms} ms`);

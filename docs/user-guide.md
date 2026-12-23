@@ -335,6 +335,15 @@ switch or access point shows that port). A device the router has not heard
 from in the last five minutes is **Offline**, even while it still holds its
 address for a few hours.
 
+A WiFi range extender in repeater mode usually passes on every device behind
+it under its own WiFi address. netui recognizes that: the extender is marked
+**Repeater**, and the devices behind it show **Through** and the extender's
+name, connected while their address answered there in the last five minutes.
+The router cannot tell those devices apart by their hardware address, so
+blocking, speed limits and pausing cannot single one of them out; doing it to
+the extender affects every device behind it. A device behind it that sends
+nothing at all for five minutes shows as Offline.
+
 ![A device's details](screenshots/client-connections.png)
 
 Click a device to:

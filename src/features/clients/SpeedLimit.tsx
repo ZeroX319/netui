@@ -1,7 +1,7 @@
 import { useMemo } from 'preact/hooks';
 import type { UciConfig } from '../../api/types';
 import { useApply } from '../../api/useApply';
-import type { Client } from '../../model/clients';
+import { frameMac, type Client } from '../../model/clients';
 import { limitOps, validateLimit, type LimitDraft } from '../../model/speedLimit';
 import { readOffload } from '../../model/offload';
 import { useDraft } from '../../lib/useDraft';
@@ -62,7 +62,7 @@ export function SpeedLimit({ c, name, fw, returnTo }: { c: Client; name: string;
           <Button
             class="mr-auto"
             disabled={apply.busy}
-            onClick={() => apply.start(limitOps(fw, c.mac, name, { download: '', upload: '' }), { returnTo })}
+            onClick={() => apply.start(limitOps(fw, frameMac(c), name, { download: '', upload: '' }), { returnTo })}
           >
             Remove Limit
           </Button>
@@ -73,7 +73,7 @@ export function SpeedLimit({ c, name, fw, returnTo }: { c: Client; name: string;
         <Button
           variant="primary"
           disabled={!dirty || !!error || apply.busy}
-          onClick={() => apply.start(limitOps(fw, c.mac, name, draft), { returnTo })}
+          onClick={() => apply.start(limitOps(fw, frameMac(c), name, draft), { returnTo })}
         >
           Apply Limit
         </Button>

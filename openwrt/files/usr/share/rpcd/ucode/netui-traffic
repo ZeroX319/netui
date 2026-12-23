@@ -1,7 +1,11 @@
 // netui.traffic: the router's connection table, bounded.
 //
 //   connections   { total, partial, text }
-//   bridge        { hosts: [{ mac, port, bridge, age, wifi }] }   (see netui/bridge.uc)
+//   bridge        { hosts: [{ mac, port, bridge, age, wifi }],    (see netui/bridge.uc)
+//                   neigh: [{ ip, mac, age }] }                    (see neighbors)
+//   switch        an older switch chip (swconfig): { name, ports: [{ num, up,
+//                 speed, duplex }], hosts: [{ mac, port }] }, or { name: null }
+//                 on a router without one
 //
 // text: /proc/net/nf_conntrack as is, whole lines, at most MAX_BYTES and
 // what TIME_MS allows; the browser parses it (src/model/conntrack.ts).
@@ -16,7 +20,7 @@
 
 'use strict';
 
-import { open, popen } from 'fs';
+import { open, popen, readfile } from 'fs';
 
 const TIME_MS = 1000;
 // Well inside ubus's message limit (1 MB); about 2,400 connections.
@@ -32,6 +36,81 @@ function readInt(path) {
 	const v = +trim(fd.read('all') ?? '');
 	fd.close();
 	return v;
+}
+
+// On an older switch chip the front ports are no network devices: the switch
+// alone knows their links, and (ar8xxx chips, its address table) which port
+// each device is on. The first switch in board.json, as the factory layout
+// names it, and its ports from there. Not `swconfig show`: it walks every
+// possible VLAN (4096 on an AR8327: 0.54 s on a TL-WR1043ND v2, where these
+// reads take 0.11 s together). POSIX regexes: no (?:) groups.
+function switch_state() {
+	let board = null;
+	try {
+		board = json(readfile('/etc/board.json') ?? '{}');
+	}
+	catch (e) {
+	}
+	const name = board?.switch ? keys(board.switch)[0] : null;
+	if (!name || !match(name, /^[A-Za-z0-9_-]+$/))
+		return { name: null };
+	const out = { name, ports: [], hosts: [] };
+	const nums = filter(map(board.switch[name]?.ports ?? [], (p) => p?.num), (n) => type(n) == 'int' && n >= 0 && n < 64);
+	let cmd = `/sbin/swconfig dev ${name} get arl_table 2>/dev/null`;
+	for (let n in nums)
+		cmd += `; /sbin/swconfig dev ${name} port ${n} get link 2>/dev/null`;
+	const p = popen(cmd);
+	if (!p)
+		return out;
+	const text = p.read('all') ?? '';
+	p.close();
+	for (let line in split(text, '\n')) {
+		let m = match(line, /^Port ([0-9]+): MAC ([0-9a-fA-F:]+)/);
+		if (m) {
+			push(out.hosts, { mac: lc(m[2]), port: +m[1] });
+			continue;
+		}
+		m = match(line, /port:([0-9]+) link:(up|down)( speed:([0-9]+)base[^ ]*)?( (full|half)-duplex)?/);
+		if (m)
+			push(out.ports, { num: +m[1], up: m[2] == 'up', speed: m[4] ? +m[4] : null, duplex: m[6] });
+	}
+	return out;
+}
+
+// Neighbor (ARP) state flags (linux/neighbour.h): entries that say nothing
+// about a device being there now.
+const NUD_INCOMPLETE = 0x01;
+const NUD_FAILED = 0x20;
+const NUD_NOARP = 0x40;
+const NUD_PERMANENT = 0x80;
+
+// The IPv4 neighbor table: which MAC each address is reached at, and how
+// long ago that was last confirmed (whole seconds; the kernel counts in
+// centiseconds). A repeater that puts every device behind it under its own
+// MAC shows up here as one MAC holding addresses leased to others, and this
+// is the only place that says whether such a device answered lately: the
+// bridge never hears its MAC. Null when the table cannot be read.
+function neighbors() {
+	let rtnl;
+	try {
+		rtnl = require('rtnl');
+	}
+	catch (e) {
+		return null;
+	}
+	const r = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family: rtnl.const.AF_INET });
+	// An empty table is null too, without an error (seen in a container).
+	if (r == null)
+		return rtnl.error() ? null : [];
+	const out = [];
+	for (let e in r) {
+		const mac = lc(e.lladdr ?? '');
+		if (!e.dst || length(mac) != 17 || (e.state & (NUD_INCOMPLETE | NUD_FAILED | NUD_NOARP | NUD_PERMANENT)))
+			continue;
+		const ci = e.cacheinfo ?? {};
+		push(out, { ip: e.dst, mac, age: min(ci.confirmed ?? 0, ci.updated ?? 0) / 100 });
+	}
+	return out;
 }
 
 const methods = {
@@ -62,8 +141,18 @@ const methods = {
 	// and on which port.
 	bridge: {
 		call: function() {
-			return bridge.hosts();
+			const r = bridge.hosts();
+			const neigh = neighbors();
+			if (neigh != null)
+				r.neigh = neigh;
+			return r;
 		}
+	},
+
+	// The switch chip's ports (see switch_state). Read-only: link states and
+	// the MACs it learned, which the bridge table already shows.
+	switch: {
+		call: switch_state
 	},
 };
 

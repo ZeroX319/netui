@@ -3,7 +3,7 @@ import type { InterfaceDump, UciConfig, WgInstances } from '../../api/types';
 import { useUci } from '../../api/queries';
 import { usePackages } from '../../api/packages';
 import { useApply } from '../../api/useApply';
-import { displayName } from '../../model/clients';
+import { displayName, frameMac } from '../../model/clients';
 import { useClients } from '../../model/hooks';
 import {
   clientDraft,
@@ -207,7 +207,8 @@ export function VpnClientSection({ network, firewall, dump, wg, wgRead, awgRead,
           // Only the LAN forwards to the VPN: a guest or IoT device chosen for it would lose its internet.
           clients={clients
             .filter((c) => c.ip && onLan(network, c.ip))
-            .map((c) => ({ ip: c.ip!, mac: c.mac, name: displayName(c), fixed: !!c.reservation?.ip }))}
+            // Behind a repeater the router never hears its MAC: rules go by address.
+            .map((c) => ({ ip: c.ip!, mac: c.via ? '' : frameMac(c), name: displayName(c), fixed: !!c.reservation?.ip }))}
           onRemove={() => {
             setOpen(false);
             setRemoving(true);

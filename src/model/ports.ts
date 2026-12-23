@@ -12,6 +12,13 @@
 // A plain bridge (no bridge-vlan sections) is modelled as one implicit VLAN 1
 // with every bridge port native in it, which is also what converting it to
 // VLAN filtering produces (the same thing LuCI does).
+//
+// An older switch chip (swconfig, test/fixtures/ubus/ap/tl-wdr4300) is
+// different: its front ports are no network devices. The CPU port's VLAN
+// devices (eth0.1, eth0.2) each carry a group of them, so the ports are read
+// from board.json's switch and netui.traffic switch (links), and their
+// networks from the switch_vlan sections (model/switchChip.ts, loaded only
+// on such a router). Read-only: LuCI edits that layout.
 
 import type { BoardJson, DeviceStatusMap, UciConfig } from '../api/types';
 import { diffSection, list, sectionsOfType, str, type UciOp } from '../api/uci';
@@ -69,6 +76,14 @@ export interface SwitchPort {
    * rewrites it in that form.
    */
   irregular: boolean;
+  /** Front port of an older switch chip: its number on the chip. */
+  num?: number;
+  /**
+   * The network device whose counters are this port's traffic, when that is
+   * not the port itself: on a switch chip, the VLAN device of a VLAN no other
+   * front port is in (the WAN's eth0.2). Undefined there otherwise: no rate.
+   */
+  counters?: string;
 }
 
 export type Unsupported =
@@ -89,6 +104,8 @@ export interface Switch {
   vlans: Vlan[];
   /** Set when the layout is outside what this page edits; ports are then read-only. */
   unsupported?: Unsupported;
+  /** An older switch chip: its CPU ports (one or two), which lead to the router itself. */
+  chip?: { name: string; cpus: { num: number; device: string }[] };
 }
 
 const naturalSort = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });

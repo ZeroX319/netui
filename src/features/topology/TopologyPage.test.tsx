@@ -5,9 +5,14 @@ import { renderApp } from '../../../test/renderApp';
 import { wireless } from '../../../test/wireless';
 import { asAccessPoint } from '../../../test/accessPoint';
 import { wrxFixtures } from '../../../test/fixtures';
+import { repeaterOverride } from '../../../test/repeater';
 import { wirePath } from './TopologyPage';
 import type { UciConfig, UciGet } from '../../api/types';
 import mwan3Recorded from '../../../test/fixtures/ubus/bench-v2/gateway.uci.get.mwan3.json';
+import wdrBoard from '../../../test/fixtures/ubus/ap/tl-wdr4300/board.json';
+import wdrNetwork from '../../../test/fixtures/ubus/ap/tl-wdr4300/uci.get.network.json';
+import wdrDevices from '../../../test/fixtures/ubus/ap/tl-wdr4300/network.device.status.json';
+import wdrSwitch from '../../../test/fixtures/ubus/ap/tl-wdr4300/netui.traffic.switch.json';
 
 vi.mock('../../api/ubus', async (orig) => (await import('../../../test/fakeRouter')).fakeUbusModule(await orig()));
 
@@ -125,5 +130,69 @@ describe('Topology', () => {
     // Both have a node the links are drawn from.
     expect(main.querySelector('[data-node="internet"]')).toBeTruthy();
     expect(main.querySelector('[data-node="wan2"]')).toBeTruthy();
+  });
+});
+
+// Issue #28: a gateway with an older switch chip (an Archer A7 there; the
+// TL-WDR4300 recorded here has the same layout, see model/ports.test.ts).
+describe('Topology on a router with an older switch chip', () => {
+  it('shows the ports on the case, with the device under the port the chip learned it on', async () => {
+    const network = structuredClone(wdrNetwork.values) as unknown as UciConfig;
+    network.cfg030f15!.ports = ['eth0.1'];
+    network.lan!.proto = 'static';
+    network.lan!.ipaddr = '192.168.1.1/24';
+    network.wan = { '.type': 'interface', '.name': 'wan', '.anonymous': false, '.index': 20, device: 'eth0.2', proto: 'dhcp' };
+    resetRouter({ wireless: wireless(), network });
+    router.live.board = () => structuredClone(wdrBoard);
+    router.live.deviceStatus = () => structuredClone(wdrDevices);
+    const laptop = '02:4e:55:00:01:10';
+    router.overrides.push((c) => {
+      if (c.object !== 'netui.traffic') return undefined;
+      if (c.method === 'switch') return { ...structuredClone(wdrSwitch), hosts: [...wdrSwitch.hosts, { mac: laptop, port: 0 }, { mac: laptop, port: 3 }] };
+      if (c.method === 'bridge') return { hosts: [{ mac: laptop, port: 'eth0.1', bridge: 'br-lan', age: 2, wifi: false }] };
+      return undefined;
+    });
+    const main = await openTopology();
+    // Port 3 of the chip is lan2 on the case; it has no link in the recording
+    // but the laptop was learned there (the chip's table outlives the link by
+    // up to 300 s; netui trusts the link: on a port without one nothing is).
+    const lan1 = await within(main).findByRole('region', { name: 'Port lan1' });
+    expect(within(main).queryByRole('region', { name: 'Port eth0' })).toBeNull();
+    expect(within(main).queryByRole('region', { name: 'Port eth0.1' })).toBeNull();
+    expect(within(main).queryByRole('region', { name: 'Port eth0.2' })).toBeNull();
+    expect(within(main).getByRole('region', { name: 'Port WAN' })).toBeTruthy();
+    expect(within(lan1).queryByRole('link', { name: /laptop/ })).toBeNull();
+    expect(within(main).getByText('Not plugged in: lan2, lan3, lan4')).toBeTruthy();
+  });
+
+  it('hangs a device under a linked front port', async () => {
+    const network = structuredClone(wdrNetwork.values) as unknown as UciConfig;
+    network.cfg030f15!.ports = ['eth0.1'];
+    network.wan = { '.type': 'interface', '.name': 'wan', '.anonymous': false, '.index': 20, device: 'eth0.2', proto: 'dhcp' };
+    resetRouter({ wireless: wireless(), network });
+    router.live.board = () => structuredClone(wdrBoard);
+    router.live.deviceStatus = () => structuredClone(wdrDevices);
+    const laptop = '02:4e:55:00:01:10';
+    router.overrides.push((c) => {
+      if (c.object !== 'netui.traffic') return undefined;
+      // Chip port 2 is lan1, linked in the recording.
+      if (c.method === 'switch') return { ...structuredClone(wdrSwitch), hosts: [{ mac: laptop, port: 2 }] };
+      if (c.method === 'bridge') return { hosts: [{ mac: laptop, port: 'eth0.1', bridge: 'br-lan', age: 2, wifi: false }] };
+      return undefined;
+    });
+    const main = await openTopology();
+    const lan1 = await within(main).findByRole('region', { name: 'Port lan1' });
+    expect(await within(lan1).findByRole('link', { name: /laptop/ })).toBeTruthy();
+    expect(within(main).queryByRole('region', { name: /wired devices$/i })).toBeNull();
+  });
+});
+
+describe('Topology with a repeater (issue #29)', () => {
+  it('hangs the devices behind a repeater under it, not on the wired side', async () => {
+    router.overrides.push(repeaterOverride);
+    const main = await openTopology();
+    const behind = await within(main).findByRole('list', { name: 'Behind extender' });
+    expect(within(behind).getByText('tablet')).toBeTruthy();
+    expect(within(main).getAllByText('tablet')).toHaveLength(1);
   });
 });

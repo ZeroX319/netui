@@ -72,6 +72,19 @@ const clone = <T>(v: T): T => structuredClone(v);
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === 'string' ? v.split(/\s+/).filter(Boolean) : []);
 const upper = (mac: string) => mac.toUpperCase();
+
+/**
+ * The MAC the router hears a client under: a repeater's WiFi MAC, for the
+ * repeater and every device behind it (issue #29); else its own.
+ */
+function heardAs(c: DemoClient): string {
+  if (c.wifiMac) return c.wifiMac;
+  if ('behind' in c.link) {
+    const r = c.link.behind;
+    return CLIENTS.find((x) => x.mac === r)?.wifiMac ?? c.mac;
+  }
+  return c.mac;
+}
 const ok = (code = 0) => ({ code });
 
 /** A stable pseudo-random number in [0, 1) for a seed. */
@@ -418,6 +431,11 @@ export class DemoRouter {
     if (t < s.kickedUntil || t < s.joined) return undefined;
     if (c.cycle && (t - this.boot) % 600 > c.cycle) return undefined;
     if ('wired' in c.link) return { port: c.link.wired };
+    // Behind a repeater: here while the repeater is (and the router hears it only as the repeater).
+    if ('behind' in c.link) {
+      const r = CLIENTS.find((x) => x.mac === (c.link as { behind: string }).behind);
+      return r && this.where(r, t) ? {} : undefined;
+    }
     const { band, ap: onAp } = c.link;
     if (onAp) {
       const ap = this.aps.find((a) => a.device.mac === AP_MAC && a.device.online);
@@ -447,15 +465,15 @@ export class DemoRouter {
       if (!!at !== s.online) {
         s.online = !!at;
         if (at?.wlan && !at.ap) {
-          this.addLog(1, `hostapd: ${at.wlan.ifname}: AP-STA-CONNECTED ${c.mac} auth_alg=sae`, 30, t);
+          this.addLog(1, `hostapd: ${at.wlan.ifname}: AP-STA-CONNECTED ${heardAs(c)} auth_alg=sae`, 30, t);
           this.addLog(1, `dnsmasq-dhcp[1]: DHCPACK(br-${c.net === 'lan' ? 'lan.1' : 'lan.10'}) ${this.ipOf(c)} ${c.mac} ${c.name}`, 30, t);
-        } else if (!at && !('wired' in c.link) && !c.link.ap) {
+        } else if (!at && 'band' in c.link && !c.link.ap) {
           const w = this.wlans().find((x) => 'band' in c.link && x.band === c.link.band && x.network === c.net);
-          if (w) this.addLog(1, `hostapd: ${w.ifname}: AP-STA-DISCONNECTED ${c.mac}`, 30, t);
+          if (w) this.addLog(1, `hostapd: ${w.ifname}: AP-STA-DISCONNECTED ${heardAs(c)}`, 30, t);
           if (c.cycle) this.addLog(1, `dnsmasq-dhcp[1]: DHCPRELEASE(br-${c.net === 'lan' ? 'lan.1' : 'lan.10'}) ${this.ipOf(c)} ${c.mac}`, 30, t);
         }
       }
-      if (!at || this.blocked(c.mac)) continue;
+      if (!at || this.blocked(heardAs(c))) continue;
       const seed = c.host + (c.net === 'iot' ? 50 : 0);
       s.rx += (c.down * activity(t, seed) * dt) / 8;
       s.tx += (c.up * activity(t, seed + 3) * dt) / 8;
@@ -628,12 +646,15 @@ export class DemoRouter {
       const at = this.where(c, t);
       return at?.wlan?.ifname === wlan.ifname && at.ap === ap;
     }).map((c) => {
-      const s = this.clients.get(c.mac)!;
+      // A repeater's station counters carry the devices behind it too.
+      const s = [c, ...CLIENTS.filter((b) => 'behind' in b.link && b.link.behind === c.mac)]
+        .map((x) => this.clients.get(x.mac)!)
+        .reduce((a, b) => ({ ...a, rx: a.rx + b.rx, tx: a.tx + b.tx }));
       const signal = ('signal' in c.link ? c.link.signal : -60) + Math.round(Math.sin(t / 9 + c.host) * 2);
       const top = wlan.band === '5g' ? 1_201_000 : 172_100;
       const rate = Math.round(top * Math.min(1, Math.max(0.2, (signal + 90) / 40)));
       return {
-        mac: upper(c.mac),
+        mac: upper(heardAs(c)),
         signal,
         signal_avg: signal + 1,
         noise: -95,
@@ -646,7 +667,7 @@ export class DemoRouter {
   }
 
   private kick(addr: string): void {
-    const c = CLIENTS.find((x) => x.mac === addr.toLowerCase());
+    const c = CLIENTS.find((x) => heardAs(x) === addr.toLowerCase());
     if (!c) throw new Status(UbusStatus.NOT_FOUND);
     const s = this.clients.get(c.mac)!;
     // Deauthenticated: it rejoins shortly and keeps its DHCP lease.
@@ -706,6 +727,12 @@ export class DemoRouter {
     // Addresses come from the neighbor table, which forgets devices that left.
     const t = now();
     for (const c of CLIENTS) out[upper(c.mac)] = { name: `${c.name}.lan`, ipaddrs: this.where(c, t) ? [this.ipOf(c)] : [], ip6addrs: [] };
+    // A repeater's WiFi MAC holds its own address and those of the devices
+    // behind it, named after one of them, as luci-rpc reports it (issue #29).
+    for (const r of CLIENTS.filter((x) => x.wifiMac && this.where(x, t))) {
+      const behind = CLIENTS.filter((b) => 'behind' in b.link && b.link.behind === r.mac && this.where(b, t));
+      out[upper(r.wifiMac!)] = { name: `${(behind[0] ?? r).name}.lan`, ipaddrs: [r, ...behind].map((x) => this.ipOf(x)), ip6addrs: [] };
+    }
     out[upper(ROUTER_MAC)] = { name: 'home-router.lan', ipaddrs: ['192.168.1.1'], ip6addrs: [] };
     out[upper(AP_MAC)] = { name: 'office-ap.lan', ipaddrs: ['192.168.1.2'], ip6addrs: [] };
     return out;
@@ -718,19 +745,26 @@ export class DemoRouter {
    * access point stays on lan4 for a while (the access point's own table no
    * longer has it).
    */
-  private bridgeHosts(): { hosts: { mac: string; port: string; bridge: string; age: number; wifi: boolean }[] } {
+  private bridgeHosts(): {
+    hosts: { mac: string; port: string; bridge: string; age: number; wifi: boolean }[];
+    neigh: { ip: string; mac: string; age: number }[];
+  } {
     const t = now();
     const hosts = [];
     const ap = this.aps.find((a) => a.device.mac === AP_MAC && a.device.online);
     if (ap) hosts.push({ mac: AP_MAC, port: 'lan4', bridge: 'br-lan', age: 1, wifi: false });
+    // The neighbor table: each present client's address at the MAC it is heard under.
+    const neigh = [{ ip: '192.168.1.2', mac: AP_MAC, age: 3 }];
     for (const c of CLIENTS) {
       const at = this.where(c, t) ?? this.where(c, t - 120);
       if (!at) continue;
       const age = this.where(c, t) ? Math.floor(hash(t + c.host) * 20) : 120;
+      neigh.push({ ip: this.ipOf(c), mac: heardAs(c), age });
+      if ('behind' in c.link) continue;
       const port = at.port ?? (at.ap ? 'lan4' : at.wlan!.ifname);
-      hosts.push({ mac: c.mac, port, bridge: 'br-lan', age, wifi: !at.port && !at.ap });
+      hosts.push({ mac: heardAs(c), port, bridge: 'br-lan', age, wifi: !at.port && !at.ap });
     }
-    return { hosts };
+    return { hosts, neigh };
   }
 
   private conntrack(): ConnectionsReply {
@@ -743,7 +777,7 @@ export class DemoRouter {
       return `ipv4     2 ${l4} src=${src} dst=${dst} sport=${sport} dport=${dport} packets=${Math.floor(sent / 1100) + 1} bytes=${sent} src=${dst} dst=${src} sport=${dport} dport=${sport} packets=${Math.floor((bytes - sent) / 1100) + 1} bytes=${bytes - sent} [ASSURED] mark=0 zone=0 use=2`;
     };
     for (const c of CLIENTS) {
-      if (!this.where(c, t) || this.blocked(c.mac)) continue;
+      if (!this.where(c, t) || this.blocked(heardAs(c))) continue;
       const s = this.clients.get(c.mac)!;
       // The client's connections carry all of its traffic, so per-client rates add up.
       const conns = c.apps.flatMap((app, i) => Array.from({ length: 1 + Math.floor(hash(c.host * 7 + i) * 4) }, (_, k) => ({ app, i, k, w: 0.2 + hash(c.host + i * 13 + k) })));
@@ -801,9 +835,9 @@ export class DemoRouter {
       const bridge = c.net === 'lan' ? 'br-lan.1' : 'br-lan.10';
       // A renewal every 6 hours since it joined, and the join itself.
       for (let at = s.joined; at < t; at += 6 * 3600) events.push([at, `dnsmasq-dhcp[1]: DHCPACK(${bridge}) ${ip} ${c.mac} ${c.name}`]);
-      if (!('wired' in c.link) && !c.link.ap) {
+      if ('band' in c.link && !c.link.ap) {
         const ifname = c.net === 'iot' ? 'phy1-ap1' : c.link.band === '5g' ? 'phy0-ap0' : 'phy1-ap0';
-        events.push([s.joined - 1, `hostapd: ${ifname}: AP-STA-CONNECTED ${c.mac} auth_alg=sae`]);
+        events.push([s.joined - 1, `hostapd: ${ifname}: AP-STA-CONNECTED ${heardAs(c)} auth_alg=sae`]);
       }
     }
     events.push([t - 5400, 'dropbear[2310]: Password auth succeeded for \'root\' from 192.168.1.101:51522']);

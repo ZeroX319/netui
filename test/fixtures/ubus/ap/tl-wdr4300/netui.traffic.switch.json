@@ -1,0 +1,91 @@
+{
+  "name": "switch0",
+  "ports": [
+    {
+      "num": 0,
+      "up": true,
+      "speed": 1000,
+      "duplex": "full"
+    },
+    {
+      "num": 1,
+      "up": true,
+      "speed": 10,
+      "duplex": "full"
+    },
+    {
+      "num": 2,
+      "up": true,
+      "speed": 1000,
+      "duplex": "full"
+    },
+    {
+      "num": 3,
+      "up": false,
+      "speed": null,
+      "duplex": null
+    },
+    {
+      "num": 4,
+      "up": false,
+      "speed": null,
+      "duplex": null
+    },
+    {
+      "num": 5,
+      "up": false,
+      "speed": null,
+      "duplex": null
+    }
+  ],
+  "hosts": [
+    {
+      "mac": "f4:52:46:08:dc:a6",
+      "port": 0
+    },
+    {
+      "mac": "64:70:02:c2:fc:23",
+      "port": 0
+    },
+    {
+      "mac": "0c:37:96:8e:26:d9",
+      "port": 0
+    },
+    {
+      "mac": "64:70:02:c2:fc:22",
+      "port": 0
+    },
+    {
+      "mac": "8c:de:f9:b6:f3:24",
+      "port": 0
+    },
+    {
+      "mac": "8e:de:f9:b6:f3:25",
+      "port": 0
+    },
+    {
+      "mac": "90:82:c3:24:60:56",
+      "port": 0
+    },
+    {
+      "mac": "8c:de:f9:b6:f3:24",
+      "port": 1
+    },
+    {
+      "mac": "8e:de:f9:b6:f3:25",
+      "port": 1
+    },
+    {
+      "mac": "0c:37:96:8e:26:d9",
+      "port": 1
+    },
+    {
+      "mac": "f4:52:46:08:dc:a6",
+      "port": 1
+    },
+    {
+      "mac": "90:82:c3:24:60:56",
+      "port": 2
+    }
+  ]
+}

@@ -466,6 +466,30 @@ export interface ConnectionsReply {
  */
 export interface BridgeReply {
   hosts: BridgeHost[];
+  /** The gateway's IPv4 neighbor table; absent from an access point and when it could not be read. */
+  neigh?: NeighborEntry[];
+}
+
+/** An IPv4 address and the MAC it is reached at (netui.traffic bridge). */
+export interface NeighborEntry {
+  ip: string;
+  /** Lowercase, colon-separated. */
+  mac: string;
+  /** Whole seconds since the address last answered at this MAC. */
+  age: number;
+}
+
+/**
+ * `netui.traffic switch`: an older switch chip's front ports (swconfig), which
+ * are no network devices. `name` is null on a router without one. `hosts` is
+ * the chip's address table (ar8xxx chips only; empty elsewhere), port 0 or
+ * whichever is the CPU's included. Parsed from the same `swconfig show` as
+ * test/fixtures/ubus/ap/tl-wdr4300/swconfig.switch0.show.txt.
+ */
+export interface SwitchState {
+  name: string | null;
+  ports?: { num: number; up: boolean; speed: number | null; duplex?: 'full' | 'half' | null }[];
+  hosts?: { mac: string; port: number }[];
 }
 
 export interface BridgeHost {

@@ -20,6 +20,8 @@ export interface TilePort {
   speed?: number;
   duplex?: string;
   wanLabel?: string;
+  /** Network device whose counters are this port's traffic (see SwitchPort.counters). */
+  counters?: string;
 }
 
 /** Bytes per second, as the device behind the port sees it (on WAN: the internet). */
@@ -126,8 +128,8 @@ export function PortTile({
 }
 
 /** A port's live rate from the 3 s device counters, or null until two readings exist. */
-export function usePortRate(p: { name: string; role: string }): PortRate | null {
-  const r = useThroughput(p.name).latest;
+export function usePortRate(p: { name: string; role: string; counters?: string }): PortRate | null {
+  const r = useThroughput(p.counters ?? p.name).latest;
   if (!r) return null;
   // rx on a port is what the device behind it sends; on the WAN, what the internet sends.
   return p.role === 'wan' ? { down: r.rx, up: r.tx } : { down: r.tx, up: r.rx };

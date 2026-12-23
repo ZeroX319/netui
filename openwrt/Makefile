@@ -14,7 +14,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=netui
 # CI passes the release tag without its "v" (scripts/build-package.sh).
-NETUI_VERSION ?= 0.7.3
+NETUI_VERSION ?= 0.7.4
 PKG_VERSION:=$(NETUI_VERSION)
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT

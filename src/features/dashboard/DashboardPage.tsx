@@ -10,7 +10,7 @@ import { collapseRepeats, relativeTime, type NetEvent } from '../../model/events
 import { useSpeedTest } from '../../api/speedtest';
 import { useWayOut } from '../../model/wayOut';
 import { useClientDetails, useClients, useEvents, useSwitch } from '../../model/hooks';
-import { buildTopology } from '../../model/topology';
+import { deviceCount, isPresent, radioLanes } from '../../model/topologyRadios';
 import { formatBitrate, formatBytes, formatDuration, formatPercent } from '../../lib/format';
 import { sample } from '../../lib/trail';
 import { THROUGHPUT_SERIES, TimeSeriesChart } from '../../components/TimeSeriesChart';
@@ -183,8 +183,9 @@ function NetworkPath({
 }) {
   const { wifi, wirelessError } = useClients();
   const onGatewayWifi = clients.filter((c) => c.wireless && !c.wireless.ap).length;
-  // Wired devices on an access point's ports count under that access point.
-  const wired = clients.filter((c) => !c.wireless && !c.wired?.ap).length;
+  // Wired devices on an access point's ports count under that access point;
+  // devices behind a repeater (on its WiFi or its ports) are not wired here.
+  const wired = clients.filter((c) => !c.wireless && !c.wired?.ap && !c.via).length;
   let branches: Branch[] = [
     ...(!wirelessError && (wifi?.wlans.length || onGatewayWifi)
       ? [
@@ -393,7 +394,8 @@ function HealthStrip() {
   const load = info.data?.load.map((l) => l / 65536);
   const root = info.data?.root;
   const here = presentClients(clients);
-  const onWifi = here.filter((c) => c.wireless).length;
+  // Behind a repeater (MAC translation is a WiFi client's trick): over WiFi.
+  const onWifi = here.filter((c) => c.wireless || c.via).length;
   // One clock for both trends: a sample each time system info arrives (every 10 s).
   const at = info.dataUpdatedAt;
   const cpuTrend = sample('cpu', load?.[0], at);
@@ -548,7 +550,7 @@ function GatewayCard({ wide }: { wide: boolean }) {
 function WifiCard() {
   const { clients, wifi, wirelessError } = useClients();
   const exp = useMemo(() => averageExperience(clients), [clients]);
-  const radios = useMemo(() => buildTopology({ wifi, clients }).radios, [wifi, clients]);
+  const radios = useMemo(() => radioLanes(wifi, clients.filter(isPresent)).radios, [wifi, clients]);
 
   return (
     <Card
@@ -574,7 +576,7 @@ function WifiCard() {
                 <span class="min-w-0 flex-1 truncate text-xs text-muted">
                   {r.enabled ? [r.channel && `Ch ${r.channel}`, r.width].filter(Boolean).join(' · ') : 'Disabled'}
                 </span>
-                <span class="text-xs text-muted tabular-nums">{plural(r.clients.length, 'device')}</span>
+                <span class="text-xs text-muted tabular-nums">{plural(deviceCount(r.clients), 'device')}</span>
               </li>
             ))}
           </ul>

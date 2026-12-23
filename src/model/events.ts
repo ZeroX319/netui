@@ -181,6 +181,8 @@ function resolver(ctx: EventContext): Resolver {
   const byIp = new Map<string, Client>();
   for (const c of ctx.clients ?? []) {
     byMac.set(c.mac, c);
+    // A repeater joins and leaves the WiFi under its WiFi address.
+    if (c.linkMac) byMac.set(c.linkMac, c);
     if (c.ip) byIp.set(c.ip, c);
     for (const o of c.otherAddresses ?? []) byIp.set(o.ip, c);
   }
@@ -188,7 +190,8 @@ function resolver(ctx: EventContext): Resolver {
   return {
     client(raw, fallback) {
       const mac = normalizeMac(raw) ?? raw.toLowerCase();
-      return { mac, label: byMac.get(mac)?.name ?? fallback ?? mac };
+      const c = byMac.get(mac);
+      return { mac: c?.mac ?? mac, label: c?.name ?? fallback ?? mac };
     },
     host(ip) {
       const c = byIp.get(ip);

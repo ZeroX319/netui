@@ -248,3 +248,145 @@ describe('validateVid', () => {
     expect(validateVid('1e3', [])).toMatch(/number/);
   });
 });
+
+// An older switch chip as the gateway, laid out as OpenWrt ships it (issue
+// #28: an Archer A7, the same layout as the TL-WDR4300 recorded here): the
+// LAN ports in switch VLAN 1 (eth0.1, in br-lan), the WAN port alone in VLAN 2
+// (eth0.2, the wan interfaces). Before, netui listed eth0 as "WAN", eth0.1 and
+// eth0.2 as ports, and none of the five ports on the case.
+import wdrBoard from '../../test/fixtures/ubus/ap/tl-wdr4300/board.json';
+import wdrNetwork from '../../test/fixtures/ubus/ap/tl-wdr4300/uci.get.network.json';
+import wdrDevices from '../../test/fixtures/ubus/ap/tl-wdr4300/network.device.status.json';
+import wdrSwitch from '../../test/fixtures/ubus/ap/tl-wdr4300/netui.traffic.switch.json';
+import { chipSwitch, onSwitchPorts, switchHostPorts } from './switchChip';
+import type { BoardJson, BridgeHost, DeviceStatusMap, SwitchState, UciConfig } from '../api/types';
+
+describe('an older switch chip as the gateway', () => {
+  const network = (): UciConfig => {
+    const n = structuredClone(wdrNetwork.values) as unknown as UciConfig;
+    // The recording is from an access point (its WAN bridged in); as shipped:
+    n.cfg030f15!.ports = ['eth0.1'];
+    n.wan = { '.type': 'interface', '.name': 'wan', '.anonymous': false, '.index': 20, device: 'eth0.2', proto: 'dhcp' };
+    n.wan6 = { '.type': 'interface', '.name': 'wan6', '.anonymous': false, '.index': 21, device: 'eth0.2', proto: 'dhcpv6' };
+    return n;
+  };
+  const firewall = {
+    z1: { '.type': 'zone', '.name': 'z1', '.anonymous': true, name: 'lan', network: ['lan'] },
+    z2: { '.type': 'zone', '.name': 'z2', '.anonymous': true, name: 'wan', network: ['wan', 'wan6'], masq: '1' },
+  } as unknown as UciConfig;
+  const board = wdrBoard as unknown as BoardJson;
+  const devices = wdrDevices as unknown as DeviceStatusMap;
+  const live = wdrSwitch as unknown as SwitchState;
+  // As useSwitch does it: the usual model, then the chip's ports.
+  const chip = (n: UciConfig, b: BoardJson, l: SwitchState | undefined) => chipSwitch(normalizeSwitch(n, firewall, devices, b), n, firewall, b, l);
+
+  it('shows the ports on the case, not the CPU port and its VLAN devices', () => {
+    const sw = chip(network(), board, live);
+    expect(sw.unsupported).toBe('swconfig');
+    expect(sw.chip).toEqual({ name: 'switch0', cpus: [{ num: 0, device: 'eth0' }] });
+    expect(sw.ports.map((p) => [p.name, p.num, p.role, p.carrier])).toEqual([
+      ['lan1', 2, 'lan', true],
+      ['lan2', 3, 'lan', false],
+      ['lan3', 4, 'lan', false],
+      ['lan4', 5, 'lan', false],
+      ['wan', 1, 'wan', true],
+    ]);
+    const wan = sw.ports.find((p) => p.name === 'wan')!;
+    // Alone in VLAN 2: eth0.2's counters are its traffic. The LAN ports share eth0.1.
+    expect(wan).toMatchObject({ wanLabel: 'WAN', speed: 10, duplex: 'full', counters: 'eth0.2' });
+    expect(sw.ports.filter((p) => p.counters).map((p) => p.name)).toEqual(['wan']);
+    expect(sw.ports.find((p) => p.name === 'lan1')).toMatchObject({ speed: 1000, profile: { native: 1, tagged: [] } });
+  });
+
+  it('lists the ports, all without a link, until the chip has answered', () => {
+    const sw = chip(network(), board, undefined);
+    expect(sw.ports.map((p) => p.name)).toEqual(['lan1', 'lan2', 'lan3', 'lan4', 'wan']);
+    expect(sw.ports.every((p) => !p.carrier)).toBe(true);
+  });
+
+  it('shows no ports where board.json does not describe the chip', () => {
+    expect(chip(network(), { network: board.network }, live).ports).toEqual([]);
+  });
+
+  it("a port moved into the WAN's VLAN is on the internet side, and neither has a rate of its own", () => {
+    const n = network();
+    n.cfg081ec7!.ports = '1 5 0t';
+    n.cfg071ec7!.ports = '2 3 4 0t';
+    const sw = chip(n, board, live);
+    // lan4 shares VLAN 2 with the WAN port now: it is on the internet side, and
+    // eth0.2's counters are no longer either port's alone.
+    expect(sw.ports.find((p) => p.name === 'lan4')).toMatchObject({ role: 'wan' });
+    expect(sw.ports.filter((p) => p.counters)).toEqual([]);
+  });
+
+  it('moves devices from eth0.1 to the front port the chip learned them on', () => {
+    const sw = chip(network(), board, live);
+    const onPort = switchHostPorts(sw, live);
+    // Learned on port 2 (lan1) and on the CPU port: the front port counts.
+    expect(onPort.get('90:82:c3:24:60:56')).toBe('lan1');
+    expect(onPort.get('8c:de:f9:b6:f3:24')).toBe('wan');
+    // Only on the CPU port: the router itself.
+    expect(onPort.has('64:70:02:c2:fc:22')).toBe(false);
+    const host = (mac: string, port: string): BridgeHost => ({ mac, port, bridge: 'br-lan', age: 3, wifi: false });
+    // One the chip no longer lists (its cable was pulled: the chip forgets at
+    // once, the bridge keeps it for minutes) is gone.
+    expect(
+      onSwitchPorts([host('90:82:c3:24:60:56', 'eth0.1'), host('02:00:00:00:00:01', 'eth0.1'), host('90:82:c3:24:60:56', 'phy0-ap0')], sw, live)!.map(
+        (h) => [h.mac, h.port],
+      ),
+    ).toEqual([
+      ['90:82:c3:24:60:56', 'lan1'],
+      ['90:82:c3:24:60:56', 'phy0-ap0'],
+    ]);
+    // A chip without an address table says nothing: the bridge's entry stays.
+    const noTable = { ...live, hosts: [] };
+    expect(onSwitchPorts([host('02:00:00:00:00:01', 'eth0.1')], sw, noTable)!.map((h) => h.port)).toEqual(['eth0.1']);
+  });
+
+  it('leaves a router without a switch chip as it was', () => {
+    const h: BridgeHost[] = [{ mac: '90:82:c3:24:60:56', port: 'lan1', bridge: 'br-lan', age: 1, wifi: false }];
+    expect(onSwitchPorts(h, normalizeSwitch(fixtures.uci.network(), undefined, undefined, undefined), undefined)).toBe(h);
+  });
+});
+
+// Recorded on the TL-WR1043ND v2 (24.10.8; home-network MACs replaced, VPN
+// sections dropped): a chip with two CPU ports, eth1 (port 0) for the LAN's
+// VLAN 1 and eth0 (port 6) for the WAN's VLAN 2. Nothing plugged into the
+// LAN ports; the WAN port links to the home network.
+import wrBoard from '../../test/fixtures/ubus/tl-wr1043nd-v2/luci-rpc.getBoardJSON.json';
+import wrNetwork from '../../test/fixtures/ubus/tl-wr1043nd-v2/uci.get.network.json';
+import wrDevices from '../../test/fixtures/ubus/tl-wr1043nd-v2/network.device.status.json';
+import wrSwitch from '../../test/fixtures/ubus/tl-wr1043nd-v2/netui.traffic.switch.json';
+
+describe('a switch chip with two CPU ports (TL-WR1043ND v2)', () => {
+  const network = wrNetwork.values as unknown as UciConfig;
+  const firewall = {
+    z1: { '.type': 'zone', '.name': 'z1', '.anonymous': true, '.index': 1, name: 'lan', network: ['lan'] },
+    z2: { '.type': 'zone', '.name': 'z2', '.anonymous': true, '.index': 2, name: 'wan', network: ['wan', 'wan6'], masq: '1' },
+  } as unknown as UciConfig;
+  const board = wrBoard as unknown as BoardJson;
+  const live = wrSwitch as unknown as SwitchState;
+  const sw = chipSwitch(normalizeSwitch(network, firewall, wrDevices as unknown as DeviceStatusMap, board), network, firewall, board, live);
+
+  it('reaches each VLAN through the CPU port that is in it', () => {
+    expect(sw.chip?.cpus).toEqual([
+      { num: 0, device: 'eth1' },
+      { num: 6, device: 'eth0' },
+    ]);
+    // board.json numbers the LAN ports backwards: lan1 is port 4.
+    expect(sw.ports.map((p) => [p.name, p.num, p.role, p.carrier])).toEqual([
+      ['lan1', 4, 'lan', false],
+      ['lan2', 3, 'lan', false],
+      ['lan3', 2, 'lan', false],
+      ['lan4', 1, 'lan', false],
+      ['wan', 5, 'wan', true],
+    ]);
+    expect(sw.ports.find((p) => p.name === 'wan')).toMatchObject({ wanLabel: 'WAN', speed: 1000, counters: 'eth0.2' });
+  });
+
+  it('places nothing on a CPU port: the router itself', () => {
+    const onPort = switchHostPorts(sw, live);
+    expect(onPort.has('14:cc:20:fb:ce:7b')).toBe(false);
+    expect(onPort.get('02:00:5e:10:00:01')).toBe('wan');
+  });
+});
